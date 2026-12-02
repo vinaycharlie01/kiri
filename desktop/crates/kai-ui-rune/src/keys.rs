@@ -22,6 +22,11 @@ pub fn on_key(s: &mut Kai, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.show(*section);
         return true;
     }
+    if chord("mod+n") && s.is_connected() {
+        s.show(Section::Containers);
+        s.open_create(None);
+        return true;
+    }
     if chord("mod+r") {
         s.refresh();
         return true;

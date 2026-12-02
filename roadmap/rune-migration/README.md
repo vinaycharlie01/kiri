@@ -1,6 +1,6 @@
 # Rune Migration — Kai's desktop moves from GPUI to Rune
 
-**Status:** `[IN PROGRESS]` — R1 done, R2 partly done, R3 and R4 planned
+**Status:** `[IN PROGRESS]` — R1 and R2 done, R3 and R4 planned
 **Rune revision:** `f82a87d29a229fb16dfc5796f72f375bf372e442` (pinned in `desktop/Cargo.toml`)
 
 ---
@@ -48,11 +48,12 @@ build stays the shipped app until R4 switches over.
   - [x] Shortcuts: ⌘1 Overview, ⌘2 Containers, ⌘3/⌘, Settings, ⌘4 Images, ⌘5 Volumes, ⌘6 Networks, ⌘R Refresh, Escape cancels a confirmation.
   - [x] Notices as `rune-kit` toasts: done notices fade after 4 s (a timer, so an idle window wakes for it), failures stay until closed.
   - [x] `kai-rune` binary over the real engine; composition root shared as `kai_desktop::wire`.
-- [ ] **R2 — Overview and Containers**
+- [x] **R2 — Overview and Containers**
   - [x] Overview: engine card (with Start engine when it is not running), stat tiles that open their section, running containers with Stop, recent activity. Real numbers only; the GPUI Overview's estimated figures are not carried over.
   - [x] Containers: `rune-kit` table with state badge, ports, status and the actions each state allows; Kill and Remove ask again in place; Show stopped.
-  - [ ] Container inspector (`SplitView` inspector pane) with its tabs.
-  - [ ] Create Container dialog (`Dialog`, `Field`, `TextInput`) with the port pre-flight and remap.
+  - [x] Container inspector in the `SplitView` inspector pane: Overview (with exit diagnostics), Env, Ports, Mounts and raw JSON tabs (`SegmentedControl` as tabs). Clicking the row again closes it; a removed container closes it.
+  - [x] Create Container dialog (`Dialog`, `Field`, `TextInput`, `TextArea`, `Switch`): presets, validation that says what is wrong, ⌘N. The flow is a `rune::machine` (editing → checking ports → conflict → creating); a taken port shows its process and PID and offers the next free port.
+  - Not ported: the GPUI dialog's "edit" mode, which stopped and removed the running container and created a new one without asking. Re-creating a container will come back with an explicit confirmation.
 - [ ] **R3 — Images, Volumes, Networks**
   - [ ] Images table with Run (opens Create prefilled) and confirmed Remove; Pull.
   - [ ] Volumes with sizes and users, create dialog, confirmed remove and prune preview.

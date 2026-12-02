@@ -11,7 +11,7 @@ use rune_kit::{
 
 use crate::app::Kai;
 use crate::model::{NAV, NavItem, Section};
-use crate::{containers, overview};
+use crate::{containers, create_view, inspector, overview};
 
 /// `AppSpec::view`.
 pub fn view(s: &Kai, cx: &mut Cx<Kai>) -> El {
@@ -24,10 +24,18 @@ pub fn view(s: &Kai, cx: &mut Cx<Kai>) -> El {
         .min_h(0.0)
         .fill(k.c.bg_base)
         .child(screen(s, k, &mut layer));
-    let shell = SplitView::new(main)
+    let mut split = SplitView::new(main)
         .sidebar(&s.sidebar, |s: &mut Kai| &mut s.sidebar, sidebar(s, k))
-        .toolbar(toolbar(s, k))
-        .build(k);
+        .toolbar(toolbar(s, k));
+    if s.section == Section::Containers && s.inspector.is_open() {
+        split = split.inspector(
+            &s.inspector_pane,
+            |s: &mut Kai| &mut s.inspector_pane,
+            inspector::view(s, k),
+        );
+    }
+    let shell = split.build(k);
+    create_view::build(s, k, &mut layer);
     if !s.notices.is_empty() {
         layer.push(notices(s, k));
     }

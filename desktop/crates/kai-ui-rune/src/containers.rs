@@ -30,6 +30,14 @@ pub fn view(s: &Kai, k: &Kit, _layer: &mut Vec<El>) -> El {
             .grow(1.0),
         )
         .child(
+            Button::new("New container")
+                .variant(ButtonVariant::Contrast)
+                .disabled(!s.is_connected())
+                .on_press(|s: &mut Kai| s.open_create(None))
+                .build(k)
+                .key("new-container"),
+        )
+        .child(
             Switch::new(s.show_stopped)
                 .label("Show stopped")
                 .on_toggle(|s: &mut Kai| s.toggle_stopped())
@@ -107,6 +115,11 @@ fn table(s: &Kai, k: &Kit) -> El {
             .muted(),
             "status" => Cell::text(c.status.clone()).muted(),
             _ => Cell::el(actions(s, c, k)),
+        }
+    })
+    .on_select(|s: &mut Kai, id: &str, _| {
+        if let Ok(id) = kai_domain::ContainerId::new(id) {
+            s.inspect(id);
         }
     })
     .zebra(true)

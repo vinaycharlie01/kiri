@@ -19,6 +19,8 @@ use rune::machine::{Attempt, Seq};
 use rune::{Tx, Waker};
 use rune_kit::{PaneState, TableState};
 
+use crate::create::{self, Create, CreateEffect, CreateEvent, CreateForm};
+use crate::inspector::{Inspector, Tab};
 use crate::jobs::{Apply, Jobs};
 use crate::model::{Section, done_notice};
 use crate::sync::{self, Sync, SyncEffect, SyncEvent};
@@ -105,6 +107,12 @@ pub struct Kai {
     /// A destructive action awaiting its second click.
     pub confirm: Option<(ContainerId, ContainerAction)>,
     pub starting_engine: bool,
+    /// The Create Container dialog: its fields, and where its flow is.
+    pub create_form: CreateForm,
+    pub create: Create,
+    /// The selected container's details, in the pane beside the table.
+    pub inspector: Inspector,
+    pub inspector_pane: PaneState,
     pub notices: Vec<Notice>,
     next_notice: u64,
     seq: Seq,
@@ -141,6 +149,10 @@ impl Kai {
             busy: HashSet::new(),
             confirm: None,
             starting_engine: false,
+            create_form: CreateForm::default(),
+            create: Create::default(),
+            inspector: Inspector::default(),
+            inspector_pane: PaneState::new(360.0).range(300.0, 520.0).collapsed(),
             notices: Vec::new(),
             next_notice: 0,
             seq: Seq::default(),
@@ -263,6 +275,11 @@ impl Kai {
                 }
                 k.relist();
                 k.activity = k.services.activity.recent(ACTIVITY);
+                if let Some(id) = k.inspector.id()
+                    && !k.list.containers.iter().any(|c| &c.id == id)
+                {
+                    k.close_inspector();
+                }
                 // A row gone since Confirm was shown takes its confirmation with it.
                 if let Some((id, _)) = &k.confirm
                     && !k.list.containers.iter().any(|c| &c.id == id)
@@ -372,6 +389,125 @@ impl Kai {
                 k.refresh();
             })
         });
+    }
+
+    // ── Create ─────────────────────────────────────────────────────────
+
+    /// Opens the dialog (fresh, or with `image` filled in: Run on an image).
+    pub fn open_create(&mut self, image: Option<&str>) {
+        if self.create.is_open() {
+            return;
+        }
+        self.create_form = CreateForm::for_image(image.unwrap_or(""));
+        self.create_step(CreateEvent::Open);
+    }
+
+    pub fn submit_create(&mut self) {
+        let verdict = self.create_form.request();
+        self.create_step(CreateEvent::Submit(verdict));
+    }
+
+    pub fn remap_ports(&mut self) {
+        self.create_step(CreateEvent::Remap);
+    }
+
+    pub fn back_to_form(&mut self) {
+        self.create_step(CreateEvent::Back);
+    }
+
+    pub fn close_create(&mut self) {
+        self.create_step(CreateEvent::Close);
+    }
+
+    fn create_step(&mut self, event: CreateEvent) {
+        for effect in create::step(&mut self.seq, &mut self.create, event) {
+            match effect {
+                CreateEffect::Check(attempt, request) => {
+                    let ports = self.services.ports.clone();
+                    self.jobs.run("kai-port-check", move || {
+                        let conflicts = ports.check_create(&request);
+                        Box::new(move |k: &mut Kai, _: &mut Tx| {
+                            k.create_step(CreateEvent::Checked { attempt, conflicts })
+                        })
+                    });
+                }
+                CreateEffect::Create(attempt, request) => {
+                    let containers = self.services.containers.clone();
+                    self.jobs.run("kai-create", move || {
+                        let result = containers
+                            .create_container(&request)
+                            .map(|id| {
+                                format!(
+                                    "Created {}",
+                                    request
+                                        .name
+                                        .clone()
+                                        .unwrap_or_else(|| id.short().to_owned())
+                                )
+                            })
+                            .map_err(|e| e.to_string());
+                        Box::new(move |k: &mut Kai, _: &mut Tx| {
+                            k.create_step(CreateEvent::Created { attempt, result })
+                        })
+                    });
+                }
+                CreateEffect::Done(text) => {
+                    self.done(text);
+                    self.refresh();
+                }
+                CreateEffect::Reset => self.create_form = CreateForm::default(),
+            }
+        }
+    }
+
+    // ── Inspector ──────────────────────────────────────────────────────
+
+    /// Shows a container's details beside the table; the same one again
+    /// closes the pane.
+    pub fn inspect(&mut self, id: ContainerId) {
+        if self.inspector.id() == Some(&id) {
+            self.close_inspector();
+            return;
+        }
+        let attempt = self.seq.next();
+        self.inspector = Inspector::Loading {
+            id: id.clone(),
+            attempt,
+        };
+        self.inspector_pane.set_open(true);
+        let containers = self.services.containers.clone();
+        self.jobs.run("kai-inspect", move || {
+            let result = containers.inspect_container(&id);
+            Box::new(move |k: &mut Kai, _: &mut Tx| {
+                // Only the answer for what is still being loaded counts.
+                if k.inspector != (Inspector::Loading { id, attempt }) {
+                    return;
+                }
+                match result {
+                    Ok(details) => {
+                        k.inspector = Inspector::Open {
+                            details: Box::new(details),
+                            tab: Tab::default(),
+                        }
+                    }
+                    Err(e) => {
+                        k.close_inspector();
+                        k.fail(e.to_string());
+                    }
+                }
+            })
+        });
+    }
+
+    pub fn inspect_tab(&mut self, tab: Tab) {
+        if let Inspector::Open { tab: t, .. } = &mut self.inspector {
+            *t = tab;
+        }
+    }
+
+    pub fn close_inspector(&mut self) {
+        self.inspector = Inspector::Closed;
+        self.inspector_pane.set_open(false);
     }
 
     // ── Engine ─────────────────────────────────────────────────────────

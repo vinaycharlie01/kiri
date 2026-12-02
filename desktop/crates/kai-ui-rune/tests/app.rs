@@ -120,6 +120,28 @@ fn shortcut(rt: &mut Runtime<Kai>, c: char) {
     settle(rt);
 }
 
+fn type_text(rt: &mut Runtime<Kai>, field: &str, text: &str) {
+    click(rt, field);
+    rt.key(KeyEvent {
+        key: Key::Text(text.into()),
+        mods: Mods::default(),
+    });
+    settle(rt);
+}
+
+/// Clicks the first element that draws exactly `label`.
+fn click_text(rt: &mut Runtime<Kai>, label: &str) {
+    let e = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("no text {label:?}"));
+    let (x, y) = (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
 fn has(rt: &Runtime<Kai>, key: &str) -> bool {
     rt.find(key).is_some()
 }
@@ -307,4 +329,115 @@ fn the_periodic_refresh_notices_changes_without_a_click() {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(rt.state.list.running, 0);
+}
+
+#[test]
+fn a_container_is_created_from_the_dialog_by_typing() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '2');
+    click(&mut rt, "new-container");
+    assert!(rt.state.create.is_open());
+    type_text(&mut rt, "create-image", "redis:7");
+    type_text(&mut rt, "create-name", "cache");
+    click(&mut rt, "create-submit");
+    let made = h.runtime.created_requests();
+    assert_eq!(made.len(), 1, "{:?}", rt.state.create);
+    assert_eq!(
+        (made[0].image.as_str(), made[0].name.as_deref()),
+        ("redis:7", Some("cache"))
+    );
+    assert!(!rt.state.create.is_open());
+    assert!(rt.state.notices.iter().any(|n| n.text == "Created cache"));
+}
+
+#[test]
+fn a_bad_form_stays_open_and_says_why() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, 'n');
+    assert_eq!(rt.state.section, Section::Containers);
+    type_text(&mut rt, "create-image", "nginx");
+    type_text(&mut rt, "create-host-port", "8080");
+    click(&mut rt, "create-submit");
+    assert!(rt.state.create.is_open());
+    assert!(text_of(&rt, "create-error").is_some_and(|t| t.contains("container port")));
+    assert!(h.runtime.created_requests().is_empty());
+}
+
+#[test]
+fn a_taken_port_is_shown_with_its_owner_and_remapped() {
+    let h = harness();
+    h.probe.take(
+        8080,
+        Some(kai_domain::PortOwner {
+            pid: 812,
+            process: "caddy".into(),
+        }),
+    );
+    let mut rt = open(&h);
+    shortcut(&mut rt, '2');
+    click(&mut rt, "new-container");
+    click(&mut rt, "preset-nginx");
+    click(&mut rt, "create-submit");
+    let said = text_of(&rt, "conflict-0").unwrap_or_default();
+    assert!(
+        said.contains("8080") && said.contains("caddy (PID 812)"),
+        "{said}"
+    );
+    assert!(
+        h.runtime.created_requests().is_empty(),
+        "nothing created while a port is taken"
+    );
+    click(&mut rt, "conflict-remap");
+    assert_eq!(h.runtime.created_requests()[0].port_mappings, [(8081, 80)]);
+}
+
+#[test]
+fn back_from_a_conflict_keeps_what_was_typed() {
+    let h = harness();
+    h.probe.take(8080, None);
+    let mut rt = open(&h);
+    shortcut(&mut rt, '2');
+    click(&mut rt, "new-container");
+    click(&mut rt, "preset-nginx");
+    click(&mut rt, "create-submit");
+    click(&mut rt, "conflict-back");
+    assert_eq!(
+        rt.state.create,
+        kai_ui_rune::create::Create::Editing { error: None }
+    );
+    assert_eq!(rt.state.create_form.host_port.text, "8080");
+}
+
+#[test]
+fn selecting_a_row_opens_the_inspector_and_again_closes_it() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '2');
+    click_text(&mut rt, "old");
+    assert!(
+        matches!(
+            rt.state.inspector,
+            kai_ui_rune::inspector::Inspector::Open { .. }
+        ),
+        "{:?}",
+        rt.state.inspector
+    );
+    assert_eq!(text_of(&rt, "inspector-name").as_deref(), Some("old"));
+    click_text(&mut rt, "JSON");
+    assert!(has(&rt, "inspector-json"));
+    click_text(&mut rt, "old");
+    assert!(!rt.state.inspector.is_open());
+}
+
+#[test]
+fn removing_the_inspected_container_closes_the_inspector() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '2');
+    click_text(&mut rt, "old");
+    click(&mut rt, "old-remove");
+    click(&mut rt, "old-confirm");
+    assert!(!rt.state.inspector.is_open());
 }

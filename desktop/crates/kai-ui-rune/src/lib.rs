@@ -10,6 +10,9 @@
 
 mod app;
 mod containers;
+pub mod create;
+mod create_view;
+pub mod inspector;
 mod jobs;
 mod keys;
 pub mod model;
@@ -33,6 +36,16 @@ pub fn app(services: Services, options: Options) -> App<Kai> {
         shell::view,
     );
     spec.min_size = Some((900.0, 600.0));
+    // Named states for `--snap --scene NAME` screenshots.
+    spec.scenes = &[
+        ("overview", |_| {}),
+        ("containers", |s| s.show(model::Section::Containers)),
+        ("create", |s| {
+            s.show(model::Section::Containers);
+            s.open_create(None);
+            s.create_form.apply(create::Preset::Postgres);
+        }),
+    ];
     spec.setup = Some(|s: &mut Kai, waker| s.setup(waker));
     spec.poll = Some(|s: &mut Kai, now, tx| s.poll(now, tx));
     spec.on_key = Some(keys::on_key);
