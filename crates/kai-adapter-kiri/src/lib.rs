@@ -18,6 +18,7 @@ mod http;
 #[cfg(unix)]
 mod launcher;
 mod mapping;
+mod resources;
 
 #[cfg(unix)]
 pub use launcher::KiriLauncher;
@@ -31,11 +32,15 @@ mod unix {
 
     use kai_domain::{
         Container, ContainerAction, ContainerCreateRequest, ContainerDetails, ContainerId,
-        ContainerRuntime, EngineEvent, EngineEventSource, EngineInfo, RuntimeError,
+        ContainerRuntime, EngineEvent, EngineEventSource, EngineInfo, ImageRef, Network,
+        NetworkCreateRequest, NetworkId, NetworkPort, RuntimeError, Volume, VolumeCreateRequest,
+        VolumeName, VolumePort, VolumePruneReport,
     };
+    use serde_json::{Value, json};
 
     use crate::http::{self, Response};
     use crate::mapping;
+    use crate::resources;
 
     /// Where the Linux `kiri` system service listens (contrib/linux/kiri.service).
     const SERVICE_SOCKET: &str = "/run/kiri/docker.sock";
@@ -83,6 +88,26 @@ mod unix {
 
         fn call(&self, method: &str, path: &str) -> Result<Response, RuntimeError> {
             http::request(&self.socket, method, path).map_err(|e| self.io_error(e))
+        }
+
+        fn call_json(
+            &self,
+            method: &str,
+            path: &str,
+            body: &Value,
+        ) -> Result<Response, RuntimeError> {
+            http::request_with_body(
+                &self.socket,
+                method,
+                path,
+                "application/json",
+                body.to_string().as_bytes(),
+            )
+            .map_err(|e| self.io_error(e))
+        }
+
+        fn get_json(&self, path: &str) -> Result<Value, RuntimeError> {
+            Ok(Self::ok(self.call("GET", path)?)?.json())
         }
 
         fn io_error(&self, e: std::io::Error) -> RuntimeError {
@@ -159,7 +184,10 @@ mod unix {
             mapping::container_details(&res.json())
         }
 
-        fn create_container(&self, req: &ContainerCreateRequest) -> Result<ContainerId, RuntimeError> {
+        fn create_container(
+            &self,
+            req: &ContainerCreateRequest,
+        ) -> Result<ContainerId, RuntimeError> {
             let mut body_map = serde_json::Map::new();
             body_map.insert("Image".into(), serde_json::Value::String(req.image.clone()));
 
@@ -198,7 +226,10 @@ mod unix {
                         )]),
                     );
                 }
-                host_config.insert("PortBindings".into(), serde_json::Value::Object(port_bindings));
+                host_config.insert(
+                    "PortBindings".into(),
+                    serde_json::Value::Object(port_bindings),
+                );
             }
 
             body_map.insert("HostConfig".into(), serde_json::Value::Object(host_config));
@@ -239,9 +270,9 @@ mod unix {
             }
 
             let res_json = Self::ok(resp)?.json();
-            let id_str = res_json["Id"]
-                .as_str()
-                .ok_or_else(|| RuntimeError::Engine("create container response missing Id".into()))?;
+            let id_str = res_json["Id"].as_str().ok_or_else(|| {
+                RuntimeError::Engine("create container response missing Id".into())
+            })?;
             let cid = ContainerId::new(id_str).map_err(|e| RuntimeError::Engine(e.to_string()))?;
 
             // Auto-start container on launch
@@ -251,41 +282,102 @@ mod unix {
         }
 
         fn list_images(&self) -> Result<Vec<kai_domain::ContainerImage>, RuntimeError> {
-            let res = self.call("GET", "/images/json")?;
-            if res.status != 200 {
-                return Ok(Vec::new());
-            }
-            let json = Self::ok(res)?.json();
-            let mut images = Vec::new();
-            if let Some(arr) = json.as_array() {
-                for item in arr {
-                    let id = item["Id"].as_str().unwrap_or_default().to_string();
-                    let size = item["Size"].as_u64().unwrap_or(0);
-                    let created = item["Created"].as_i64().unwrap_or(0);
-                    if let Some(tags) = item["RepoTags"].as_array() {
-                        for tag_val in tags {
-                            if let Some(tag_str) = tag_val.as_str() {
-                                if tag_str != "<none>:<none>" {
-                                    let (repo, tag) = tag_str.split_once(':').unwrap_or((tag_str, "latest"));
-                                    images.push(kai_domain::ContainerImage {
-                                        id: id.clone(),
-                                        repository: repo.to_string(),
-                                        tag: tag.to_string(),
-                                        size_bytes: size,
-                                        created_unix: created,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(images)
+            resources::images(&self.get_json("/images/json")?)
         }
 
-        fn remove_image(&self, id: &str) -> Result<(), RuntimeError> {
-            let res = self.call("DELETE", &format!("/images/{id}"))?;
-            Self::ok(res).map(|_| ())
+        fn remove_image(&self, image: &ImageRef) -> Result<(), RuntimeError> {
+            // ImageRef's characters need no escaping in a path. Never `force`.
+            Self::ok(self.call("DELETE", &format!("/images/{image}"))?).map(|_| ())
+        }
+    }
+
+    impl VolumePort for KiriEngine {
+        fn list_volumes(&self) -> Result<Vec<Volume>, RuntimeError> {
+            let list = self.get_json("/volumes")?;
+            // Sizes are measured in the VM: an engine that cannot say yet
+            // answers -1, or fails, and the volumes are listed unsized.
+            let df = self.get_json("/system/df").unwrap_or(Value::Null);
+            let containers = self.get_json("/containers/json?all=1")?;
+            resources::volumes(&list, &df, &containers)
+        }
+
+        fn create_volume(&self, req: &VolumeCreateRequest) -> Result<Volume, RuntimeError> {
+            let mut body = json!({"Driver": req.driver.as_deref().unwrap_or("local")});
+            if let Some(name) = &req.name {
+                body["Name"] = name.as_str().into();
+            }
+            resources::volume(&Self::ok(self.call_json("POST", "/volumes/create", &body)?)?.json())
+        }
+
+        fn remove_volume(&self, name: &VolumeName) -> Result<(), RuntimeError> {
+            Self::ok(self.call("DELETE", &format!("/volumes/{name}"))?).map(|_| ())
+        }
+
+        fn prune_volumes(&self) -> Result<VolumePruneReport, RuntimeError> {
+            // `all`: named volumes too, not only anonymous ones (Docker API
+            // 1.42 and later prune only anonymous volumes without it).
+            let r = self.call(
+                "POST",
+                "/volumes/prune?filters=%7B%22all%22%3A%5B%22true%22%5D%7D",
+            )?;
+            Ok(resources::prune_report(&Self::ok(r)?.json()))
+        }
+    }
+
+    impl NetworkPort for KiriEngine {
+        fn list_networks(&self) -> Result<Vec<Network>, RuntimeError> {
+            let list = self.get_json("/networks")?;
+            let rows = list.as_array().ok_or_else(|| {
+                RuntimeError::Engine("the engine answered an unreadable network list".into())
+            })?;
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                // The list carries no members; each network's inspect does.
+                let id = NetworkId::new(row["Id"].as_str().unwrap_or_default()).map_err(|e| {
+                    RuntimeError::Engine(format!("the engine listed a network with {e}"))
+                })?;
+                match self.get_json(&format!("/networks/{id}")) {
+                    Ok(full) => out.push(resources::network(&full)?),
+                    // Removed between the list and the inspect.
+                    Err(RuntimeError::NotFound(_)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(out)
+        }
+
+        fn create_network(&self, req: &NetworkCreateRequest) -> Result<NetworkId, RuntimeError> {
+            let r = Self::ok(self.call_json(
+                "POST",
+                "/networks/create",
+                &resources::network_create_body(req),
+            )?)?;
+            NetworkId::new(r.json()["Id"].as_str().unwrap_or_default())
+                .map_err(|e| RuntimeError::Engine(format!("the engine created a network with {e}")))
+        }
+
+        fn remove_network(&self, id: &NetworkId) -> Result<(), RuntimeError> {
+            Self::ok(self.call("DELETE", &format!("/networks/{id}"))?).map(|_| ())
+        }
+
+        fn connect_container(
+            &self,
+            network: &NetworkId,
+            container: &ContainerId,
+        ) -> Result<(), RuntimeError> {
+            let body = json!({"Container": container.as_str()});
+            Self::ok(self.call_json("POST", &format!("/networks/{network}/connect"), &body)?)
+                .map(|_| ())
+        }
+
+        fn disconnect_container(
+            &self,
+            network: &NetworkId,
+            container: &ContainerId,
+        ) -> Result<(), RuntimeError> {
+            let body = json!({"Container": container.as_str(), "Force": false});
+            Self::ok(self.call_json("POST", &format!("/networks/{network}/disconnect"), &body)?)
+                .map(|_| ())
         }
     }
 
@@ -322,6 +414,8 @@ mod unix {
         struct Scripted {
             dir: PathBuf,
             seen: Arc<Mutex<Vec<String>>>,
+            /// Each request's headers and body, in order.
+            heads: Arc<Mutex<Vec<(String, String)>>>,
             server: Option<JoinHandle<()>>,
         }
 
@@ -336,7 +430,9 @@ mod unix {
                 std::fs::create_dir_all(&dir).unwrap();
                 let listener = UnixListener::bind(dir.join("docker.sock")).unwrap();
                 let seen = Arc::new(Mutex::new(Vec::new()));
+                let heads = Arc::new(Mutex::new(Vec::new()));
                 let log = seen.clone();
+                let head_log = heads.clone();
                 let server = std::thread::spawn(move || {
                     for response in responses {
                         let (conn, _) = listener.accept().unwrap();
@@ -344,12 +440,25 @@ mod unix {
                         let mut line = String::new();
                         r.read_line(&mut line).unwrap();
                         log.lock().unwrap().push(line.trim_end().to_owned());
+                        let mut headers = String::new();
+                        let mut len = 0usize;
                         loop {
                             let mut h = String::new();
                             if r.read_line(&mut h).unwrap() == 0 || h == "\r\n" {
                                 break;
                             }
+                            if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:")
+                            {
+                                len = v.trim().parse().unwrap_or(0);
+                            }
+                            headers.push_str(&h);
                         }
+                        let mut body = vec![0; len];
+                        std::io::Read::read_exact(&mut r, &mut body).unwrap();
+                        head_log
+                            .lock()
+                            .unwrap()
+                            .push((headers, String::from_utf8_lossy(&body).into_owned()));
                         let mut conn = conn;
                         conn.write_all(response.as_bytes()).unwrap();
                     }
@@ -357,6 +466,7 @@ mod unix {
                 Self {
                     dir,
                     seen,
+                    heads,
                     server: Some(server),
                 }
             }
@@ -573,6 +683,212 @@ mod unix {
                 Path::new("/home/me/.kiri/run/docker.sock")
             );
             assert!(KiriEngine::discover_with(None, None, false).is_none());
+        }
+
+        const NO_CONTENT: &str = "HTTP/1.1 204 No Content\r\n\r\n";
+
+        #[test]
+        fn reads_are_background_requests_and_writes_are_not() {
+            let s = Scripted::new(vec![json("200 OK", "[]"), NO_CONTENT.into()]);
+            let e = s.engine();
+            e.list_images().unwrap();
+            e.remove_image(&ImageRef::new("redis:alpine").unwrap())
+                .unwrap();
+            let reqs_heads = {
+                let heads = s.heads.clone();
+                let _ = s.requests();
+                heads.lock().unwrap().clone()
+            };
+            assert!(
+                reqs_heads[0].0.contains("X-Kiri-Background: 1"),
+                "{:?}",
+                reqs_heads[0].0
+            );
+            assert!(
+                !reqs_heads[1].0.contains("X-Kiri-Background"),
+                "a removal is someone using the engine"
+            );
+        }
+
+        #[test]
+        fn images_are_removed_by_reference_without_force() {
+            let s = Scripted::new(vec![NO_CONTENT.into()]);
+            s.engine()
+                .remove_image(&ImageRef::new("localhost:5000/app:1").unwrap())
+                .unwrap();
+            assert_eq!(
+                s.requests(),
+                ["DELETE /images/localhost:5000/app:1 HTTP/1.1"]
+            );
+        }
+
+        #[test]
+        fn volumes_are_listed_with_sizes_and_users() {
+            let s = Scripted::new(vec![
+                json(
+                    "200 OK",
+                    r#"{"Volumes":[{"Name":"pg-data","Driver":"local","Mountpoint":"/v"}]}"#,
+                ),
+                json(
+                    "200 OK",
+                    r#"{"Volumes":[{"Name":"pg-data","UsageData":{"Size":2048,"RefCount":1}}]}"#,
+                ),
+                json(
+                    "200 OK",
+                    &format!(
+                        r#"[{{"Id":"{ID}","Names":["/db"],"State":"running","Mounts":[{{"Type":"volume","Name":"pg-data"}}]}}]"#
+                    ),
+                ),
+            ]);
+            let vols = s.engine().list_volumes().unwrap();
+            assert_eq!(vols[0].size_bytes, Some(2048));
+            assert_eq!(vols[0].users[0].name, "db");
+            assert_eq!(
+                s.requests(),
+                [
+                    "GET /volumes HTTP/1.1",
+                    "GET /system/df HTTP/1.1",
+                    "GET /containers/json?all=1 HTTP/1.1"
+                ]
+            );
+        }
+
+        #[test]
+        fn a_failing_disk_usage_still_lists_volumes_unsized() {
+            let s = Scripted::new(vec![
+                json(
+                    "200 OK",
+                    r#"{"Volumes":[{"Name":"cache","Driver":"local"}]}"#,
+                ),
+                json("500 Internal Server Error", r#"{"message":"guest asleep"}"#),
+                json("200 OK", "[]"),
+            ]);
+            let vols = s.engine().list_volumes().unwrap();
+            assert_eq!(vols[0].size_bytes, None);
+        }
+
+        #[test]
+        fn volumes_are_created_removed_and_pruned_through_dockers_endpoints() {
+            let s = Scripted::new(vec![
+                json(
+                    "201 Created",
+                    r#"{"Name":"cache","Driver":"local","Mountpoint":"/v/cache"}"#,
+                ),
+                NO_CONTENT.into(),
+                json(
+                    "200 OK",
+                    r#"{"VolumesDeleted":["old"],"SpaceReclaimed":100}"#,
+                ),
+            ]);
+            let e = s.engine();
+            let req = VolumeCreateRequest {
+                name: Some(VolumeName::new("cache").unwrap()),
+                driver: None,
+            };
+            assert_eq!(e.create_volume(&req).unwrap().name.as_str(), "cache");
+            e.remove_volume(&VolumeName::new("cache").unwrap()).unwrap();
+            assert_eq!(e.prune_volumes().unwrap().removed, ["old"]);
+            let heads = s.heads.clone();
+            assert_eq!(
+                s.requests(),
+                [
+                    "POST /volumes/create HTTP/1.1",
+                    "DELETE /volumes/cache HTTP/1.1",
+                    "POST /volumes/prune?filters=%7B%22all%22%3A%5B%22true%22%5D%7D HTTP/1.1"
+                ]
+            );
+            let body: Value = serde_json::from_str(&heads.lock().unwrap()[0].1).unwrap();
+            assert_eq!(body, json!({"Name": "cache", "Driver": "local"}));
+        }
+
+        #[test]
+        fn networks_are_listed_by_inspecting_each_one() {
+            let s = Scripted::new(vec![
+                json(
+                    "200 OK",
+                    r#"[{"Id":"n1","Name":"app"},{"Id":"n2","Name":"gone"}]"#,
+                ),
+                json(
+                    "200 OK",
+                    &format!(
+                        r#"{{"Id":"n1","Name":"app","Driver":"bridge","Containers":{{"{ID}":{{"Name":"web","IPv4Address":"172.22.1.2/24"}}}}}}"#
+                    ),
+                ),
+                json("404 Not Found", r#"{"message":"network n2 not found"}"#),
+            ]);
+            let nets = s.engine().list_networks().unwrap();
+            assert_eq!(
+                nets.len(),
+                1,
+                "a network removed between list and inspect is skipped"
+            );
+            assert_eq!(nets[0].members[0].ipv4.as_deref(), Some("172.22.1.2/24"));
+            assert_eq!(
+                s.requests(),
+                [
+                    "GET /networks HTTP/1.1",
+                    "GET /networks/n1 HTTP/1.1",
+                    "GET /networks/n2 HTTP/1.1"
+                ]
+            );
+        }
+
+        #[test]
+        fn networks_are_created_connected_and_removed() {
+            let s = Scripted::new(vec![
+                json("201 Created", r#"{"Id":"n9","Warning":""}"#),
+                json("200 OK", ""),
+                json("200 OK", ""),
+                NO_CONTENT.into(),
+            ]);
+            let e = s.engine();
+            let id = e
+                .create_network(&NetworkCreateRequest {
+                    name: "data".into(),
+                    subnet: None,
+                    gateway: None,
+                    internal: false,
+                })
+                .unwrap();
+            assert_eq!(id.as_str(), "n9");
+            e.connect_container(&id, &ContainerId::new("web").unwrap())
+                .unwrap();
+            e.disconnect_container(&id, &ContainerId::new("web").unwrap())
+                .unwrap();
+            e.remove_network(&id).unwrap();
+            let heads = s.heads.clone();
+            assert_eq!(
+                s.requests(),
+                [
+                    "POST /networks/create HTTP/1.1",
+                    "POST /networks/n9/connect HTTP/1.1",
+                    "POST /networks/n9/disconnect HTTP/1.1",
+                    "DELETE /networks/n9 HTTP/1.1"
+                ]
+            );
+            let connect: Value = serde_json::from_str(&heads.lock().unwrap()[1].1).unwrap();
+            assert_eq!(connect, json!({"Container": "web"}));
+        }
+
+        #[test]
+        fn a_refused_network_create_keeps_the_engines_message() {
+            let s = Scripted::new(vec![json(
+                "400 Bad Request",
+                r#"{"message":"Kiri supports only bridge networks, not macvlan"}"#,
+            )]);
+            let err = s
+                .engine()
+                .create_network(&NetworkCreateRequest {
+                    name: "x1".into(),
+                    subnet: None,
+                    gateway: None,
+                    internal: false,
+                })
+                .unwrap_err();
+            assert_eq!(
+                err,
+                RuntimeError::Rejected("Kiri supports only bridge networks, not macvlan".into())
+            );
         }
     }
 }

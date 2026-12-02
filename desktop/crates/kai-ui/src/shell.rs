@@ -18,8 +18,9 @@ use gpui::{
     KeyDownEvent, SharedString, Stateful, Subscription, Task, Window, actions, div, px, rgb,
 };
 use kai_application::{
-    ActivityFeed, ContainerActionRequest, ContainerList, ContainerService, EngineService,
-    EngineStart, EngineStatus, ListContainers,
+    ActivityFeed, AppError, ContainerActionRequest, ContainerList, ContainerService, EngineService,
+    EngineStart, EngineStatus, ListContainers, NetworkService, PortCheckService,
+    RemoveImageRequest, RemoveNetworkRequest, RemoveVolumeRequest, VolumeService,
 };
 use kai_domain::{
     Container, ContainerAction, ContainerCreateRequest, ContainerDetails, ContainerId,
@@ -30,6 +31,7 @@ use crate::command_palette::{CommandPalette, CommandPaletteAction};
 use crate::components::{Button, ButtonSize, ButtonVariant, status_dot};
 use crate::container_detail::DetailTab;
 use crate::create_container::{CreateContainerState, FocusedField};
+use crate::infra::{self, InfraState, PendingConfirm, PortConflictState};
 use crate::model::{self, NAV, NavItem, RowButton, Section};
 use crate::theme::{Theme, ThemePreference};
 
@@ -42,6 +44,8 @@ actions!(
         ShowOverview,
         ShowContainers,
         ShowImages,
+        ShowVolumes,
+        ShowNetworks,
         ShowSettings,
         ToggleStopped,
         ToggleCommandPalette,
@@ -61,6 +65,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-1", ShowOverview, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-2", ShowContainers, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-4", ShowImages, Some(KEY_CONTEXT)),
+        KeyBinding::new("secondary-5", ShowVolumes, Some(KEY_CONTEXT)),
+        KeyBinding::new("secondary-6", ShowNetworks, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-3", ShowSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-,", ShowSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-shift-a", ToggleStopped, Some(KEY_CONTEXT)),
@@ -78,6 +84,9 @@ pub struct Services {
     pub containers: Arc<ContainerService>,
     pub activity: Arc<ActivityFeed>,
     pub engine: Arc<EngineService>,
+    pub volumes: Arc<VolumeService>,
+    pub networks: Arc<NetworkService>,
+    pub ports: Arc<PortCheckService>,
 }
 
 impl std::fmt::Debug for Services {
@@ -121,6 +130,7 @@ pub struct Shell {
     status: Option<EngineStatus>,
     list: ContainerList,
     images: Vec<kai_domain::ContainerImage>,
+    infra: InfraState,
     show_stopped: bool,
     busy: HashSet<ContainerId>,
     confirming: Option<(ContainerId, ContainerAction, rune_core::machine::Attempt)>,
@@ -180,6 +190,7 @@ impl Shell {
             status: None,
             list: ContainerList::default(),
             images: Vec::new(),
+            infra: InfraState::default(),
             show_stopped: true,
             busy: HashSet::new(),
             confirming: None,
@@ -253,11 +264,13 @@ impl Shell {
             return;
         }
         let service = self.services.containers.clone();
+        let volumes = self.services.volumes.clone();
+        let networks = self.services.networks.clone();
         self.refreshing = Some(cx.spawn(async move |this, cx| {
-            let (status, list, images) = cx
+            let (status, list, images, vols, nets) = cx
                 .background_spawn(async move {
                     let status = service.engine_status();
-                    let (list, images) = match status {
+                    let (list, images, vols, nets) = match status {
                         EngineStatus::Connected(_) => {
                             let l = service
                                 .list_containers(ListContainers {
@@ -265,17 +278,26 @@ impl Shell {
                                 })
                                 .map_err(|e| e.to_string());
                             let img = service.list_images().unwrap_or_default();
-                            (l, img)
+                            let v = volumes.list_volumes().unwrap_or_default();
+                            let n = networks.list_networks().unwrap_or_default();
+                            (l, img, v, n)
                         }
-                        EngineStatus::Unreachable(_) => (Ok(ContainerList::default()), Vec::new()),
+                        EngineStatus::Unreachable(_) => (
+                            Ok(ContainerList::default()),
+                            Vec::new(),
+                            Default::default(),
+                            Vec::new(),
+                        ),
                     };
-                    (status, list, images)
+                    (status, list, images, vols, nets)
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
                 s.refreshing = None;
                 s.status = Some(status);
                 s.images = images;
+                s.infra.volumes = vols;
+                s.infra.networks = nets;
                 match list {
                     Ok(list) => s.list = list,
                     Err(e) => s.notice = Some(Notice::Failed(e)),
@@ -358,27 +380,276 @@ impl Shell {
         cx.notify();
     }
 
-    pub fn delete_image(&mut self, id: &str, cx: &mut Context<Self>) {
-        let service = self.services.containers.clone();
-        let id = id.to_string();
+    /// Asks to remove an image (by `repository:tag`, or ID when untagged):
+    /// it is removed only after Confirm.
+    pub fn delete_image(&mut self, image: &str, cx: &mut Context<Self>) {
+        match kai_domain::ImageRef::new(image) {
+            Ok(r) => self.ask_confirm(PendingConfirm::RemoveImage(r), cx),
+            Err(e) => {
+                self.notice = Some(Notice::Failed(e.to_string()));
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn infra(&self) -> &InfraState {
+        &self.infra
+    }
+
+    /// Shows a destructive action's Confirm / Cancel in place.
+    pub fn ask_confirm(&mut self, c: PendingConfirm, cx: &mut Context<Self>) {
+        self.infra.confirm = Some(c);
+        cx.notify();
+    }
+
+    pub fn cancel_confirm(&mut self, cx: &mut Context<Self>) {
+        self.infra.confirm = None;
+        cx.notify();
+    }
+
+    /// Runs the destructive action that was confirmed.
+    pub fn run_confirmed(&mut self, cx: &mut Context<Self>) {
+        let Some(c) = self.infra.confirm.take() else {
+            return;
+        };
+        let containers = self.services.containers.clone();
+        let volumes = self.services.volumes.clone();
+        let networks = self.services.networks.clone();
+        let net_name = |id: &kai_domain::NetworkId, nets: &[kai_domain::Network]| {
+            nets.iter()
+                .find(|n| &n.id == id)
+                .map_or_else(|| id.short().to_owned(), |n| n.name.clone())
+        };
+        match c {
+            PendingConfirm::RemoveImage(image) => self.run_infra(cx, move || {
+                containers
+                    .remove_image(RemoveImageRequest {
+                        image: image.clone(),
+                        confirmed: true,
+                    })
+                    .map(|()| format!("Removed image {image}"))
+            }),
+            PendingConfirm::RemoveVolume(name) => self.run_infra(cx, move || {
+                volumes
+                    .remove_volume(RemoveVolumeRequest {
+                        name: name.clone(),
+                        confirmed: true,
+                    })
+                    .map(|()| format!("Removed volume {name}"))
+            }),
+            PendingConfirm::PruneVolumes => self.run_infra(cx, move || {
+                volumes.prune_volumes(true).map(|r| {
+                    format!(
+                        "Pruned {} unused volumes, freed {}",
+                        r.removed.len(),
+                        kai_domain::bytes::format_size(r.reclaimed_bytes)
+                    )
+                })
+            }),
+            PendingConfirm::RemoveNetwork(id) => {
+                let name = net_name(&id, &self.infra.networks);
+                self.run_infra(cx, move || {
+                    networks
+                        .remove_network(RemoveNetworkRequest {
+                            id,
+                            confirmed: true,
+                        })
+                        .map(|()| format!("Removed network {name}"))
+                })
+            }
+        }
+    }
+
+    /// Runs one infrastructure use case on a background thread. Its outcome
+    /// becomes the notice, and the lists refresh.
+    fn run_infra(
+        &mut self,
+        cx: &mut Context<Self>,
+        job: impl FnOnce() -> Result<String, AppError> + Send + 'static,
+    ) {
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_spawn(async move { job() }).await;
+            let _ = this.update(cx, |s, cx| {
+                s.notice = Some(match res {
+                    Ok(m) => Notice::Done(m),
+                    Err(e) => Notice::Failed(e.to_string()),
+                });
+                s.refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_volume_form(&mut self, cx: &mut Context<Self>) {
+        self.close_dialogs();
+        self.infra.volume_form = Some(infra::volume_form());
+        cx.notify();
+    }
+
+    pub fn open_network_form(&mut self, cx: &mut Context<Self>) {
+        self.close_dialogs();
+        self.infra.network_form = Some(infra::network_form());
+        cx.notify();
+    }
+
+    pub fn open_connect(&mut self, network: kai_domain::NetworkId, cx: &mut Context<Self>) {
+        self.close_dialogs();
+        self.infra.connect_to = Some(network);
+        cx.notify();
+    }
+
+    fn close_dialogs(&mut self) {
+        self.infra.volume_form = None;
+        self.infra.network_form = None;
+        self.infra.connect_to = None;
+    }
+
+    pub fn close_infra_dialogs(&mut self, cx: &mut Context<Self>) {
+        self.close_dialogs();
+        cx.notify();
+    }
+
+    pub fn focus_form_field(&mut self, i: usize, cx: &mut Context<Self>) {
+        if let Some(f) = self.infra.form_mut() {
+            f.focus(i);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_network_internal(&mut self, cx: &mut Context<Self>) {
+        if let Some(f) = &mut self.infra.network_form {
+            f.toggle = !f.toggle;
+        }
+        cx.notify();
+    }
+
+    /// CreateVolume from the dialog. The dialog stays open, with the
+    /// reason, when the input or the engine refuses.
+    pub fn submit_volume_form(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.infra.volume_form else {
+            return;
+        };
+        let req = match infra::volume_request(form) {
+            Ok(r) => r,
+            Err(e) => {
+                form.error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let service = self.services.volumes.clone();
         cx.spawn(async move |this, cx| {
             let res = cx
-                .background_spawn(async move { service.remove_image(&id) })
+                .background_spawn(async move { service.create_volume(req) })
                 .await;
             let _ = this.update(cx, |s, cx| {
                 match res {
-                    Ok(()) => {
-                        s.notice = Some(Notice::Done("Removed container image".into()));
+                    Ok(v) => {
+                        s.infra.volume_form = None;
+                        s.notice = Some(Notice::Done(format!("Created volume {}", v.name)));
                         s.refresh(cx);
                     }
                     Err(e) => {
-                        s.notice = Some(Notice::Failed(format!("Failed to remove image: {e}")));
+                        if let Some(f) = &mut s.infra.volume_form {
+                            f.error = Some(e.to_string());
+                        }
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// CreateNetwork from the dialog, as CreateVolume.
+    pub fn submit_network_form(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.infra.network_form else {
+            return;
+        };
+        let req = match infra::network_request(form) {
+            Ok(r) => r,
+            Err(e) => {
+                form.error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let name = req.name.clone();
+        let service = self.services.networks.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_spawn(async move { service.create_network(req) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(_) => {
+                        s.infra.network_form = None;
+                        s.notice = Some(Notice::Done(format!("Created network {name}")));
+                        s.refresh(cx);
+                    }
+                    Err(e) => {
+                        if let Some(f) = &mut s.infra.network_form {
+                            f.error = Some(e.to_string());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn connect_container(
+        &mut self,
+        network: kai_domain::NetworkId,
+        container: ContainerId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.infra.connect_to = None;
+        let service = self.services.networks.clone();
+        self.run_infra(cx, move || {
+            service
+                .connect(&network, &container, &name)
+                .map(|()| format!("Connected {name}"))
+        });
+    }
+
+    pub fn disconnect_container(
+        &mut self,
+        network: kai_domain::NetworkId,
+        container: ContainerId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let service = self.services.networks.clone();
+        self.run_infra(cx, move || {
+            service
+                .disconnect(&network, &container, &name)
+                .map(|()| format!("Disconnected {name}"))
+        });
+    }
+
+    pub fn port_conflict(&self) -> Option<&PortConflictState> {
+        self.infra.port_conflict.as_ref()
+    }
+
+    /// Back to the create dialog, to choose other ports by hand.
+    pub fn dismiss_port_conflict(&mut self, cx: &mut Context<Self>) {
+        self.infra.port_conflict = None;
+        cx.notify();
+    }
+
+    /// Creates the held-back container with each taken port swapped for
+    /// the free one suggested.
+    pub fn accept_port_remap(&mut self, cx: &mut Context<Self>) {
+        let Some(pc) = self.infra.port_conflict.take() else {
+            return;
+        };
+        let req = PortCheckService::remap(&pc.request, &pc.conflicts);
+        self.create_container_now(req, cx);
     }
 
     pub fn is_refreshing(&self) -> bool {
@@ -440,9 +711,46 @@ impl Shell {
         cx.notify();
     }
 
+    /// Create Container: first checks that the host ports it would publish
+    /// are free (not when editing: the container being replaced holds its
+    /// own ports until it is removed). Taken ports open the port-conflict
+    /// dialog instead of a failed start.
     pub fn submit_create_container(&mut self, req: ContainerCreateRequest, cx: &mut Context<Self>) {
+        let editing = self
+            .create_modal
+            .as_ref()
+            .is_some_and(|m| m.editing_container_id.is_some());
+        if editing || req.port_mappings.is_empty() {
+            self.create_container_now(req, cx);
+            return;
+        }
+        let ports = self.services.ports.clone();
+        cx.spawn(async move |this, cx| {
+            let checked = req.clone();
+            let conflicts = cx
+                .background_spawn(async move { ports.check_create(&checked) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                if conflicts.is_empty() {
+                    s.create_container_now(req, cx);
+                } else {
+                    s.infra.port_conflict = Some(PortConflictState {
+                        request: req,
+                        conflicts,
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn create_container_now(&mut self, req: ContainerCreateRequest, cx: &mut Context<Self>) {
         let service = self.services.containers.clone();
-        let editing_id = self.create_modal.as_ref().and_then(|m| m.editing_container_id.clone());
+        let editing_id = self
+            .create_modal
+            .as_ref()
+            .and_then(|m| m.editing_container_id.clone());
         let to_stop_remove = editing_id.clone();
 
         cx.spawn(async move |this, cx| {
@@ -534,6 +842,10 @@ impl Shell {
                     self.show(Section::Containers, cx);
                 } else if dest == "nav:images" {
                     self.show(Section::Images, cx);
+                } else if dest == "nav:volumes" {
+                    self.show(Section::Volumes, cx);
+                } else if dest == "nav:networks" {
+                    self.show(Section::Networks, cx);
                 } else if dest == "nav:settings" {
                     self.show(Section::Settings, cx);
                 } else {
@@ -815,6 +1127,20 @@ impl Shell {
                     }),
                 ),
             );
+        } else if self.section == Section::Volumes {
+            right = right.child(crate::infra_views::volumes_header_actions(
+                theme,
+                &self.infra,
+                cx,
+            ));
+        } else if self.section == Section::Networks {
+            right = right.child(
+                Button::new("create-network", "+ Create Network")
+                    .size(ButtonSize::Sm)
+                    .primary()
+                    .render(theme)
+                    .on_click(cx.listener(|s, _, _, cx| s.open_network_form(cx))),
+            );
         }
         let search_btn = div()
             .id("header-search-btn")
@@ -885,10 +1211,25 @@ impl Shell {
                         .text_color(rgb(theme.muted))
                         .child("Local container image cache and registry downloads"),
                 )
-        } else {
+        } else if matches!(self.section, Section::Volumes | Section::Networks) {
+            let sub = if self.section == Section::Volumes {
+                format!(
+                    "{} volumes · {} used on disk · {} unused",
+                    self.infra.volumes.volumes.len(),
+                    kai_domain::bytes::format_size(self.infra.volumes.total_bytes),
+                    self.infra.volumes.orphaned
+                )
+            } else {
+                let attached: usize = self.infra.networks.iter().map(|n| n.members.len()).sum();
+                format!(
+                    "{} networks · {attached} attachments",
+                    self.infra.networks.len()
+                )
+            };
             div()
                 .flex()
                 .flex_col()
+                .gap(px(1.))
                 .child(
                     div()
                         .text_xl()
@@ -896,6 +1237,15 @@ impl Shell {
                         .text_color(rgb(theme.text))
                         .child(self.section.title()),
                 )
+                .child(div().text_xs().text_color(rgb(theme.muted)).child(sub))
+        } else {
+            div().flex().flex_col().child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(theme.text))
+                    .child(self.section.title()),
+            )
         };
 
         div()
@@ -947,7 +1297,9 @@ impl Shell {
                                 .on_click(cx.listener({
                                     let copy_text = text.clone();
                                     move |_, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_text.clone(),
+                                        ));
                                     }
                                 }))
                                 .child("Copy"),
@@ -1141,27 +1493,19 @@ impl Shell {
             }
             let edit_container = c.clone();
             actions = actions.child(
-                button(
-                    theme,
-                    id(&["row-edit", c.id.as_str()]),
-                    "Edit",
-                    false,
-                )
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.open_edit_container_modal(&edit_container, cx);
-                })),
+                button(theme, id(&["row-edit", c.id.as_str()]), "Edit", false).on_click(
+                    cx.listener(move |s, _, _, cx| {
+                        s.open_edit_container_modal(&edit_container, cx);
+                    }),
+                ),
             );
             let inspect_cid = c.id.clone();
             actions = actions.child(
-                button(
-                    theme,
-                    id(&["row-inspect", c.id.as_str()]),
-                    "Inspect",
-                    false,
-                )
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.inspect_container_by_id(inspect_cid.clone(), cx);
-                })),
+                button(theme, id(&["row-inspect", c.id.as_str()]), "Inspect", false).on_click(
+                    cx.listener(move |s, _, _, cx| {
+                        s.inspect_container_by_id(inspect_cid.clone(), cx);
+                    }),
+                ),
             );
             let ports = c
                 .ports
@@ -1196,7 +1540,9 @@ impl Shell {
                                     .truncate()
                                     .on_click(cx.listener({
                                         let cid = c.id.clone();
-                                        move |s, _, _, cx| s.inspect_container_by_id(cid.clone(), cx)
+                                        move |s, _, _, cx| {
+                                            s.inspect_container_by_id(cid.clone(), cx)
+                                        }
                                     }))
                                     .child(c.name.clone()),
                             )
@@ -1311,18 +1657,20 @@ impl Shell {
     }
 
     fn images_view(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let confirming = match &self.infra.confirm {
+            Some(PendingConfirm::RemoveImage(r)) => Some(r.to_string()),
+            _ => None,
+        };
         crate::images_view::render_images_view(
             theme,
             &self.images,
-            false,
+            confirming.as_deref(),
             cx,
             |s, img, cx| s.run_image(img, cx),
             |s, id, cx| s.delete_image(id, cx),
             |s, cx| s.open_create_modal(cx),
-            |s, msg, cx| {
-                s.notice = Some(Notice::Done(msg.to_string()));
-                cx.notify();
-            },
+            |s, cx| s.run_confirmed(cx),
+            |s, cx| s.cancel_confirm(cx),
         )
     }
 
@@ -1353,6 +1701,8 @@ impl Render for Shell {
             Section::Overview => self.overview(&theme, cx),
             Section::Containers => self.containers_view(&theme, cx),
             Section::Images => self.images_view(&theme, cx),
+            Section::Volumes => crate::infra_views::volumes_view(&theme, &self.infra, cx),
+            Section::Networks => crate::infra_views::networks_view(&theme, &self.infra, cx),
             Section::Settings => self.settings_view(&theme, cx),
         };
         let mut root = div()
@@ -1360,7 +1710,8 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|s, event: &KeyDownEvent, _, cx| {
                 if let Some(modal) = &mut s.create_modal {
-                    let is_platform = event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
+                    let is_platform =
+                        event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
                     let key = event.keystroke.key.as_str();
 
                     // Cmd+A / Ctrl+A: Select All and copy current field to clipboard
@@ -1404,16 +1755,41 @@ impl Render for Shell {
                     if modal.handle_key(event, clipboard) {
                         cx.notify();
                     }
-                } else if let Some(palette) = &mut s.palette {
-                    if palette.handle_key(event, &s.list.containers) {
+                } else if let Some(form) = s.infra.form_mut() {
+                    let is_platform =
+                        event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
+                    let key = event.keystroke.key.as_str();
+                    if is_platform && (key == "c" || key == "x") {
+                        let val = form.focused_value().to_owned();
+                        if !val.is_empty() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(val));
+                        }
+                        if key == "x" {
+                            form.clear_focused();
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    let clipboard = if is_platform && key == "v" {
+                        cx.read_from_clipboard().and_then(|item| item.text())
+                    } else {
+                        None
+                    };
+                    if form.handle_key(event, clipboard) {
                         cx.notify();
                     }
+                } else if let Some(palette) = &mut s.palette
+                    && palette.handle_key(event, &s.list.containers)
+                {
+                    cx.notify();
                 }
             }))
             .on_action(cx.listener(|s, _: &Refresh, _, cx| s.refresh(cx)))
             .on_action(cx.listener(|s, _: &ShowOverview, _, cx| s.show(Section::Overview, cx)))
             .on_action(cx.listener(|s, _: &ShowContainers, _, cx| s.show(Section::Containers, cx)))
             .on_action(cx.listener(|s, _: &ShowImages, _, cx| s.show(Section::Images, cx)))
+            .on_action(cx.listener(|s, _: &ShowVolumes, _, cx| s.show(Section::Volumes, cx)))
+            .on_action(cx.listener(|s, _: &ShowNetworks, _, cx| s.show(Section::Networks, cx)))
             .on_action(cx.listener(|s, _: &ShowSettings, _, cx| s.show(Section::Settings, cx)))
             .on_action(cx.listener(|s, _: &ToggleStopped, _, cx| {
                 s.show_stopped = !s.show_stopped;
@@ -1423,7 +1799,16 @@ impl Render for Shell {
                 s.toggle_command_palette(cx);
             }))
             .on_action(cx.listener(|s, _: &Dismiss, _, cx| {
-                if s.create_modal.is_some() {
+                if s.infra.port_conflict.is_some() {
+                    s.dismiss_port_conflict(cx);
+                } else if s.infra.volume_form.is_some()
+                    || s.infra.network_form.is_some()
+                    || s.infra.connect_to.is_some()
+                {
+                    s.close_infra_dialogs(cx);
+                } else if s.infra.confirm.is_some() {
+                    s.cancel_confirm(cx);
+                } else if s.create_modal.is_some() {
                     s.create_modal = None;
                     cx.notify();
                 } else if s.palette.is_some() {
@@ -1433,7 +1818,8 @@ impl Render for Shell {
                     s.selected_container = None;
                     cx.notify();
                 } else if s.confirming.is_some() {
-                    let _ = step_action(&mut s.action_seq, &mut s.action_state, ActionEvent::Cancel);
+                    let _ =
+                        step_action(&mut s.action_seq, &mut s.action_state, ActionEvent::Cancel);
                     s.confirming = None;
                     cx.notify();
                 } else if s.notice.is_some() {
@@ -1458,7 +1844,17 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|s, _: &ConfirmSelection, _, cx| {
-                if s.create_modal.is_some() {
+                // Enter acts on what is on top: the port-conflict dialog,
+                // then a volume or network dialog, then the create dialog.
+                if let Some(pc) = &s.infra.port_conflict {
+                    if pc.can_remap() {
+                        s.accept_port_remap(cx);
+                    }
+                } else if s.infra.volume_form.is_some() {
+                    s.submit_volume_form(cx);
+                } else if s.infra.network_form.is_some() {
+                    s.submit_network_form(cx);
+                } else if s.create_modal.is_some() {
                     let req = s.create_modal.as_ref().unwrap().to_request();
                     s.submit_create_container(req, cx);
                 } else if s.palette.is_some() {
@@ -1537,7 +1933,8 @@ impl Render for Shell {
                 },
                 |shell, event, cx| {
                     if let Some(st) = &mut shell.create_modal {
-                        let clipboard = if (event.keystroke.modifiers.platform || event.keystroke.modifiers.control)
+                        let clipboard = if (event.keystroke.modifiers.platform
+                            || event.keystroke.modifiers.control)
                             && event.keystroke.key.as_str() == "v"
                         {
                             cx.read_from_clipboard().and_then(|item| item.text())
@@ -1550,6 +1947,29 @@ impl Render for Shell {
                     }
                 },
             ));
+        }
+
+        if let Some(form) = &self.infra.volume_form {
+            root = root.child(crate::infra_views::volume_dialog(&theme, form, cx));
+        }
+        if let Some(form) = &self.infra.network_form {
+            root = root.child(crate::infra_views::network_dialog(&theme, form, cx));
+        }
+        if let Some(net) = self
+            .infra
+            .connect_to
+            .as_ref()
+            .and_then(|id| self.infra.networks.iter().find(|n| &n.id == id))
+        {
+            root = root.child(crate::infra_views::connect_dialog(
+                &theme,
+                net,
+                &self.list.containers,
+                cx,
+            ));
+        }
+        if let Some(pc) = &self.infra.port_conflict {
+            root = root.child(crate::infra_views::port_conflict_dialog(&theme, pc, cx));
         }
 
         root

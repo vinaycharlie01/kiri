@@ -16,6 +16,7 @@ gpui_platform.workspace = true
 kai-domain.workspace = true
 kai-application.workspace = true
 kai-adapter-kiri.workspace = true
+kai-adapter-host.workspace = true
 kai-ui.workspace = true
 
 [lints]

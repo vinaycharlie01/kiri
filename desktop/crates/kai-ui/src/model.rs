@@ -9,6 +9,8 @@ pub enum Section {
     Overview,
     Containers,
     Images,
+    Volumes,
+    Networks,
     Settings,
 }
 
@@ -18,6 +20,8 @@ impl Section {
             Self::Overview => "Overview",
             Self::Containers => "Containers",
             Self::Images => "Images",
+            Self::Volumes => "Volumes",
+            Self::Networks => "Networks",
             Self::Settings => "Settings",
         }
     }
@@ -78,14 +82,8 @@ pub const NAV: &[(&str, &[NavItem])] = &[
         &[
             NavItem::Live(Section::Containers),
             NavItem::Live(Section::Images),
-            NavItem::Planned {
-                label: "Volumes",
-                phase: 5,
-            },
-            NavItem::Planned {
-                label: "Networks",
-                phase: 5,
-            },
+            NavItem::Live(Section::Volumes),
+            NavItem::Live(Section::Networks),
             NavItem::Planned {
                 label: "Kubernetes",
                 phase: 12,
@@ -214,6 +212,8 @@ mod tests {
             Section::Overview,
             Section::Containers,
             Section::Images,
+            Section::Volumes,
+            Section::Networks,
             Section::Settings,
         ] {
             let n = NAV

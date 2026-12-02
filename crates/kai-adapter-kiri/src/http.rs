@@ -112,38 +112,7 @@ fn connect(socket: &Path, timeout: Option<Duration>) -> io::Result<UnixStream> {
 
 /// One request without a body; the whole response body is read.
 pub fn request(socket: &Path, method: &str, path: &str) -> io::Result<Response> {
-    let mut s = connect(socket, Some(REQUEST_TIMEOUT))?;
-    write!(
-        s,
-        "{method} {path} HTTP/1.1\r\nHost: kiri\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-    )?;
-    let mut r = BufReader::new(s);
-    let (status, len, chunked) = head(&mut r)?;
-    let mut body = Vec::new();
-    // 204 and 304 never have a body, and the server may keep the connection.
-    if status == 204 || status == 304 || method == "HEAD" {
-        return Ok(Response { status, body });
-    }
-    if chunked {
-        while let Some(c) = chunk(&mut r)? {
-            if body.len() + c.len() > MAX_BODY {
-                return Err(bad("response too large"));
-            }
-            body.extend_from_slice(&c);
-        }
-    } else if let Some(n) = len {
-        if n > MAX_BODY {
-            return Err(bad("response too large"));
-        }
-        body.resize(n, 0);
-        r.read_exact(&mut body)?;
-    } else {
-        r.take(MAX_BODY as u64 + 1).read_to_end(&mut body)?;
-        if body.len() > MAX_BODY {
-            return Err(bad("response too large"));
-        }
-    }
-    Ok(Response { status, body })
+    send(socket, method, path, None)
 }
 
 /// One request with a body payload; the whole response body is read.
@@ -154,16 +123,46 @@ pub fn request_with_body(
     content_type: &str,
     body_bytes: &[u8],
 ) -> io::Result<Response> {
+    send(socket, method, path, Some((content_type, body_bytes)))
+}
+
+/// The header that marks a request as Kai looking, not someone using the
+/// engine: Kiri lets an idle VM sleep through these, as it does for its own
+/// window's refreshes. Every `GET` from Kai is a read for display.
+fn background_header(method: &str) -> &'static str {
+    if method == "GET" {
+        "X-Kiri-Background: 1\r\n"
+    } else {
+        ""
+    }
+}
+
+fn send(
+    socket: &Path,
+    method: &str,
+    path: &str,
+    body: Option<(&str, &[u8])>,
+) -> io::Result<Response> {
     let mut s = connect(socket, Some(REQUEST_TIMEOUT))?;
-    write!(
-        s,
-        "{method} {path} HTTP/1.1\r\nHost: kiri\r\nConnection: close\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
-        body_bytes.len()
-    )?;
-    s.write_all(body_bytes)?;
+    let bg = background_header(method);
+    match body {
+        Some((content_type, bytes)) => {
+            write!(
+                s,
+                "{method} {path} HTTP/1.1\r\nHost: kiri\r\nConnection: close\r\n{bg}Content-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
+                bytes.len()
+            )?;
+            s.write_all(bytes)?;
+        }
+        None => write!(
+            s,
+            "{method} {path} HTTP/1.1\r\nHost: kiri\r\nConnection: close\r\n{bg}Content-Length: 0\r\n\r\n"
+        )?,
+    }
     let mut r = BufReader::new(s);
     let (status, len, chunked) = head(&mut r)?;
     let mut body = Vec::new();
+    // 204 and 304 never have a body, and the server may keep the connection.
     if status == 204 || status == 304 || method == "HEAD" {
         return Ok(Response { status, body });
     }
@@ -200,7 +199,7 @@ pub fn stream_lines(
     let mut s = connect(socket, None)?;
     write!(
         s,
-        "GET {path} HTTP/1.1\r\nHost: kiri\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: kiri\r\nConnection: close\r\nX-Kiri-Background: 1\r\n\r\n"
     )?;
     let mut r = BufReader::new(s);
     let (status, len, chunked) = head(&mut r)?;

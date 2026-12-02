@@ -72,6 +72,7 @@ fn an_unknown_container_is_none_and_acting_on_it_is_not_found() {
 #[test]
 fn follows_the_engines_event_stream() {
     let Some(sock) = socket() else { return };
+    let _turn = VOLUMES.lock().unwrap_or_else(|e| e.into_inner());
     let name = format!("kai-test-vol-{}", std::process::id());
     let (s2, n2) = (sock.clone(), name.clone());
     // Make something happen once the stream is open.
@@ -184,4 +185,99 @@ fn drives_a_containers_whole_lifecycle_through_the_application() {
     if let Err(p) = result {
         std::panic::resume_unwind(p);
     }
+}
+
+/// Volume tests take turns: pruning removes every unused volume, including
+/// one another test has just created.
+static VOLUMES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A name for this test run's own objects, cleaned up at the end.
+fn unique(prefix: &str) -> String {
+    format!("kai-test-{prefix}-{}", std::process::id())
+}
+
+#[test]
+fn creates_lists_and_removes_a_volume() {
+    use kai_domain::{VolumeCreateRequest, VolumeName, VolumePort};
+    let Some(sock) = socket() else { return };
+    let _turn = VOLUMES.lock().unwrap_or_else(|e| e.into_inner());
+    let e = KiriEngine::at(&sock);
+    let name = VolumeName::new(unique("volume")).unwrap();
+    let created = e
+        .create_volume(&VolumeCreateRequest {
+            name: Some(name.clone()),
+            driver: None,
+        })
+        .unwrap();
+    assert_eq!(created.name, name);
+    let listed = e.list_volumes().unwrap();
+    let mine = listed
+        .iter()
+        .find(|v| v.name == name)
+        .expect("the new volume is listed");
+    assert!(mine.is_orphaned());
+    e.remove_volume(&name).unwrap();
+    assert!(!e.list_volumes().unwrap().iter().any(|v| v.name == name));
+}
+
+#[test]
+fn prune_reports_what_it_removed() {
+    use kai_domain::{VolumeCreateRequest, VolumeName, VolumePort};
+    let Some(sock) = socket() else { return };
+    // Only on an engine with no other unused volumes: pruning is global.
+    if std::env::var_os("KAI_TEST_KIRI_PRUNE").is_none() {
+        return;
+    }
+    let _turn = VOLUMES.lock().unwrap_or_else(|e| e.into_inner());
+    let e = KiriEngine::at(&sock);
+    let name = VolumeName::new(unique("prune")).unwrap();
+    e.create_volume(&VolumeCreateRequest {
+        name: Some(name.clone()),
+        driver: None,
+    })
+    .unwrap();
+    let report = e.prune_volumes().unwrap();
+    assert!(
+        report.removed.iter().any(|r| r == name.as_str()),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn creates_lists_and_removes_a_network() {
+    use kai_domain::{IpamSubnet, NetworkCreateRequest, NetworkPort};
+    let Some(sock) = socket() else { return };
+    let e = KiriEngine::at(&sock);
+    let name = unique("net");
+    let req = NetworkCreateRequest {
+        name: name.clone(),
+        subnet: Some(IpamSubnet::parse("10.231.7.0/24").unwrap()),
+        gateway: Some("10.231.7.1".parse().unwrap()),
+        internal: false,
+    };
+    let id = e.create_network(&req).unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let nets = e.list_networks().unwrap();
+        let mine = nets
+            .iter()
+            .find(|n| n.name == name)
+            .expect("the new network is listed");
+        assert_eq!(
+            mine.subnet.map(|s| s.to_string()).as_deref(),
+            Some("10.231.7.0/24")
+        );
+        assert_eq!(
+            mine.gateway.map(|g| g.to_string()).as_deref(),
+            Some("10.231.7.1")
+        );
+        assert!(
+            nets.iter().any(|n| n.name == "bridge"),
+            "the built-in bridge is listed"
+        );
+    }));
+    e.remove_network(&id).unwrap();
+    if let Err(p) = result {
+        std::panic::resume_unwind(p);
+    }
+    assert!(!e.list_networks().unwrap().iter().any(|n| n.name == name));
 }

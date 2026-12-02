@@ -18,7 +18,10 @@ use std::sync::Arc;
 use kai_domain::{
     Clock, Container, ContainerAction, ContainerCreateRequest, ContainerDetails, ContainerId,
     ContainerMount, ContainerRuntime, ContainerState, DomainEvent, EngineEvent, EngineEventSource,
-    EngineInfo, EngineLauncher, EventPublisher, ExitDiagnostics, RuntimeError,
+    EngineInfo, EngineLauncher, EventPublisher, ExitDiagnostics, ImageRef, IpamSubnet, Network,
+    NetworkCreateRequest, NetworkDriver, NetworkId, NetworkMember, NetworkPort, PortAvailability,
+    PortOwner, PortProbe, Protocol, RuntimeError, Volume, VolumeCreateRequest, VolumeName,
+    VolumePort, VolumePruneReport, VolumeUser,
 };
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -45,6 +48,30 @@ struct RuntimeState {
     unreachable: bool,
     fail_next: Option<RuntimeError>,
     calls: Vec<(ContainerId, ContainerAction)>,
+    /// Every create request, in order.
+    created: Vec<ContainerCreateRequest>,
+    /// `None` until set or changed: the two default images.
+    images: Option<Vec<kai_domain::ContainerImage>>,
+}
+
+/// The images a [`FakeRuntime`] has unless told otherwise.
+pub fn default_images() -> Vec<kai_domain::ContainerImage> {
+    vec![
+        kai_domain::ContainerImage {
+            id: "sha256:1234567890abcdef1234567890abcdef".into(),
+            repository: "nginx".into(),
+            tag: "latest".into(),
+            size_bytes: 142 * 1024 * 1024,
+            created_unix: 1732800000,
+        },
+        kai_domain::ContainerImage {
+            id: "sha256:abcdef1234567890abcdef1234567890".into(),
+            repository: "redis".into(),
+            tag: "alpine".into(),
+            size_bytes: 38 * 1024 * 1024,
+            created_unix: 1732800000,
+        },
+    ]
 }
 
 /// An in-memory [`ContainerRuntime`].
@@ -75,6 +102,26 @@ impl FakeRuntime {
     /// Every `perform` the engine received, in order.
     pub fn calls(&self) -> Vec<(ContainerId, ContainerAction)> {
         lock(&self.state).calls.clone()
+    }
+
+    /// Every create request the engine received, in order.
+    pub fn created_requests(&self) -> Vec<ContainerCreateRequest> {
+        lock(&self.state).created.clone()
+    }
+
+    /// Replaces the image cache.
+    pub fn set_images(&self, images: Vec<kai_domain::ContainerImage>) {
+        lock(&self.state).images = Some(images);
+    }
+
+    /// Whether an image with this `repository:tag` or ID is cached.
+    pub fn has_image(&self, reference: &str) -> bool {
+        let s = lock(&self.state);
+        s.images
+            .clone()
+            .unwrap_or_else(default_images)
+            .iter()
+            .any(|i| i.reference() == reference || i.id == reference)
     }
 
     pub fn state_of(&self, name: &str) -> Option<ContainerState> {
@@ -210,6 +257,7 @@ impl ContainerRuntime for FakeRuntime {
     fn create_container(&self, req: &ContainerCreateRequest) -> Result<ContainerId, RuntimeError> {
         let mut s = lock(&self.state);
         Self::reachable(&s)?;
+        s.created.push(req.clone());
         let name = req.name.clone().unwrap_or_else(|| "new-container".into());
         let id_str = format!("cont_{}", s.containers.len() + 1);
         let id = ContainerId::new(id_str).unwrap();
@@ -227,22 +275,309 @@ impl ContainerRuntime for FakeRuntime {
     }
 
     fn list_images(&self) -> Result<Vec<kai_domain::ContainerImage>, RuntimeError> {
-        Ok(vec![
-            kai_domain::ContainerImage {
-                id: "sha256:1234567890abcdef1234567890abcdef".into(),
-                repository: "nginx".into(),
-                tag: "latest".into(),
-                size_bytes: 142 * 1024 * 1024,
-                created_unix: 1732800000,
-            },
-            kai_domain::ContainerImage {
-                id: "sha256:abcdef1234567890abcdef1234567890".into(),
-                repository: "redis".into(),
-                tag: "alpine".into(),
-                size_bytes: 38 * 1024 * 1024,
-                created_unix: 1732800000,
-            },
-        ])
+        let s = lock(&self.state);
+        Self::reachable(&s)?;
+        Ok(s.images.clone().unwrap_or_else(default_images))
+    }
+
+    fn remove_image(&self, image: &ImageRef) -> Result<(), RuntimeError> {
+        let mut s = lock(&self.state);
+        Self::reachable(&s)?;
+        if let Some(e) = s.fail_next.take() {
+            return Err(e);
+        }
+        let mut images = s.images.take().unwrap_or_else(default_images);
+        let before = images.len();
+        images.retain(|i| {
+            !(i.reference() == image.as_str()
+                || i.id == image.as_str()
+                || i.is_used_by(image.as_str()))
+        });
+        let gone = images.len() < before;
+        s.images = Some(images);
+        if gone {
+            Ok(())
+        } else {
+            Err(RuntimeError::NotFound(format!("No such image: {image}")))
+        }
+    }
+}
+
+/// A volume named `name`, measured at `size` bytes, mounted by the
+/// containers named in `users` (stopped ones).
+pub fn volume(name: &str, size: Option<u64>, users: &[&str]) -> Volume {
+    Volume {
+        name: VolumeName::new(name).expect("test volume names are valid"),
+        driver: "local".into(),
+        mountpoint: format!("/var/lib/kiri/volumes/{name}"),
+        created_at: "2026-11-01T00:00:00Z".into(),
+        size_bytes: size,
+        users: users
+            .iter()
+            .map(|u| VolumeUser {
+                id: ContainerId::new(*u).expect("valid"),
+                name: (*u).into(),
+                running: false,
+            })
+            .collect(),
+    }
+}
+
+#[derive(Debug, Default)]
+struct VolumesState {
+    volumes: Vec<Volume>,
+    unreachable: bool,
+    fail_next: Option<RuntimeError>,
+}
+
+/// An in-memory [`VolumePort`]. Removing a used volume is a conflict, as on
+/// an engine; pruning removes the unused ones.
+#[derive(Debug, Default)]
+pub struct FakeVolumes {
+    state: Mutex<VolumesState>,
+}
+
+impl FakeVolumes {
+    pub fn with(volumes: Vec<Volume>) -> Self {
+        Self {
+            state: Mutex::new(VolumesState {
+                volumes,
+                ..Default::default()
+            }),
+        }
+    }
+
+    pub fn exists(&self, name: &str) -> bool {
+        lock(&self.state)
+            .volumes
+            .iter()
+            .any(|v| v.name.as_str() == name)
+    }
+
+    pub fn set_reachable(&self, reachable: bool) {
+        lock(&self.state).unreachable = !reachable;
+    }
+
+    pub fn fail_next(&self, error: RuntimeError) {
+        lock(&self.state).fail_next = Some(error);
+    }
+
+    fn guard(s: &mut VolumesState) -> Result<(), RuntimeError> {
+        if s.unreachable {
+            return Err(RuntimeError::Unreachable("fake engine is down".into()));
+        }
+        s.fail_next.take().map_or(Ok(()), Err)
+    }
+}
+
+impl VolumePort for FakeVolumes {
+    fn list_volumes(&self) -> Result<Vec<Volume>, RuntimeError> {
+        let s = lock(&self.state);
+        if s.unreachable {
+            return Err(RuntimeError::Unreachable("fake engine is down".into()));
+        }
+        Ok(s.volumes.clone())
+    }
+
+    fn create_volume(&self, req: &VolumeCreateRequest) -> Result<Volume, RuntimeError> {
+        let mut s = lock(&self.state);
+        Self::guard(&mut s)?;
+        let name = req.name.clone().map_or_else(
+            || format!("{:0>64}", s.volumes.len() + 1),
+            |n| n.to_string(),
+        );
+        let v = volume(&name, Some(0), &[]);
+        s.volumes.push(v.clone());
+        Ok(v)
+    }
+
+    fn remove_volume(&self, name: &VolumeName) -> Result<(), RuntimeError> {
+        let mut s = lock(&self.state);
+        Self::guard(&mut s)?;
+        let i = s
+            .volumes
+            .iter()
+            .position(|v| &v.name == name)
+            .ok_or_else(|| RuntimeError::NotFound(format!("get {name}: no such volume")))?;
+        if !s.volumes[i].users.is_empty() {
+            return Err(RuntimeError::Conflict(format!(
+                "remove {name}: volume is in use"
+            )));
+        }
+        s.volumes.remove(i);
+        Ok(())
+    }
+
+    fn prune_volumes(&self) -> Result<VolumePruneReport, RuntimeError> {
+        let mut s = lock(&self.state);
+        Self::guard(&mut s)?;
+        let (gone, kept): (Vec<Volume>, Vec<Volume>) =
+            s.volumes.drain(..).partition(Volume::is_orphaned);
+        s.volumes = kept;
+        Ok(VolumePruneReport {
+            reclaimed_bytes: gone.iter().filter_map(|v| v.size_bytes).sum(),
+            removed: gone.into_iter().map(|v| v.name.to_string()).collect(),
+        })
+    }
+}
+
+/// A network named `name` (also its ID), on `subnet`, with the containers
+/// named in `members` attached.
+pub fn network(name: &str, subnet: Option<&str>, members: &[&str]) -> Network {
+    let subnet = subnet.map(|s| IpamSubnet::parse(s).expect("test subnets are valid"));
+    Network {
+        id: NetworkId::new(name).expect("test network names are valid"),
+        name: name.into(),
+        driver: NetworkDriver::parse(match name {
+            "host" => "host",
+            "none" => "null",
+            _ => "bridge",
+        }),
+        gateway: None,
+        subnet,
+        internal: false,
+        ipv6: false,
+        members: members
+            .iter()
+            .map(|m| NetworkMember {
+                container: ContainerId::new(*m).expect("valid"),
+                name: (*m).into(),
+                ipv4: None,
+            })
+            .collect(),
+    }
+}
+
+#[derive(Debug, Default)]
+struct NetworksState {
+    networks: Vec<Network>,
+    fail_next: Option<RuntimeError>,
+}
+
+/// An in-memory [`NetworkPort`].
+#[derive(Debug, Default)]
+pub struct FakeNetworks {
+    state: Mutex<NetworksState>,
+}
+
+impl FakeNetworks {
+    pub fn with(networks: Vec<Network>) -> Self {
+        Self {
+            state: Mutex::new(NetworksState {
+                networks,
+                fail_next: None,
+            }),
+        }
+    }
+
+    pub fn exists(&self, id_or_name: &str) -> bool {
+        lock(&self.state)
+            .networks
+            .iter()
+            .any(|n| n.id.as_str() == id_or_name || n.name == id_or_name)
+    }
+
+    pub fn member(&self, network: &str, container: &str) -> bool {
+        lock(&self.state)
+            .networks
+            .iter()
+            .any(|n| n.name == network && n.members.iter().any(|m| m.name == container))
+    }
+
+    pub fn fail_next(&self, error: RuntimeError) {
+        lock(&self.state).fail_next = Some(error);
+    }
+
+    fn index(s: &NetworksState, id: &NetworkId) -> Result<usize, RuntimeError> {
+        s.networks
+            .iter()
+            .position(|n| &n.id == id || n.name == id.as_str())
+            .ok_or_else(|| RuntimeError::NotFound(format!("network {id} not found")))
+    }
+}
+
+impl NetworkPort for FakeNetworks {
+    fn list_networks(&self) -> Result<Vec<Network>, RuntimeError> {
+        Ok(lock(&self.state).networks.clone())
+    }
+
+    fn create_network(&self, req: &NetworkCreateRequest) -> Result<NetworkId, RuntimeError> {
+        let mut s = lock(&self.state);
+        if let Some(e) = s.fail_next.take() {
+            return Err(e);
+        }
+        let mut n = network(&req.name, None, &[]);
+        n.subnet = req.subnet;
+        n.gateway = req.gateway;
+        n.internal = req.internal;
+        s.networks.push(n);
+        Ok(NetworkId::new(req.name.clone()).expect("validated"))
+    }
+
+    fn remove_network(&self, id: &NetworkId) -> Result<(), RuntimeError> {
+        let mut s = lock(&self.state);
+        if let Some(e) = s.fail_next.take() {
+            return Err(e);
+        }
+        let i = Self::index(&s, id)?;
+        s.networks.remove(i);
+        Ok(())
+    }
+
+    fn connect_container(
+        &self,
+        network: &NetworkId,
+        container: &ContainerId,
+    ) -> Result<(), RuntimeError> {
+        let mut s = lock(&self.state);
+        if let Some(e) = s.fail_next.take() {
+            return Err(e);
+        }
+        let i = Self::index(&s, network)?;
+        s.networks[i].members.push(NetworkMember {
+            container: container.clone(),
+            name: container.to_string(),
+            ipv4: None,
+        });
+        Ok(())
+    }
+
+    fn disconnect_container(
+        &self,
+        network: &NetworkId,
+        container: &ContainerId,
+    ) -> Result<(), RuntimeError> {
+        let mut s = lock(&self.state);
+        if let Some(e) = s.fail_next.take() {
+            return Err(e);
+        }
+        let i = Self::index(&s, network)?;
+        s.networks[i]
+            .members
+            .retain(|m| &m.container != container && m.name != container.as_str());
+        Ok(())
+    }
+}
+
+/// A [`PortProbe`] over a set of taken ports; everything else is free.
+#[derive(Debug, Default)]
+pub struct FakePortProbe {
+    taken: Mutex<Vec<(u16, Option<PortOwner>)>>,
+}
+
+impl FakePortProbe {
+    /// Marks `port` (TCP and UDP) as held by `owner`.
+    pub fn take(&self, port: u16, owner: Option<PortOwner>) {
+        lock(&self.taken).push((port, owner));
+    }
+}
+
+impl PortProbe for FakePortProbe {
+    fn probe(&self, port: u16, _protocol: Protocol) -> PortAvailability {
+        match lock(&self.taken).iter().find(|(p, _)| *p == port) {
+            Some((_, owner)) => PortAvailability::InUse(owner.clone()),
+            None => PortAvailability::Free,
+        }
     }
 }
 

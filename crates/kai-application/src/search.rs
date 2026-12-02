@@ -17,11 +17,14 @@ impl SearchService {
                 .subtitle("List, start, stop, pause, resume and remove containers")
                 .shortcut("⌘2"),
             SearchItem::new("nav:images", "Images", SearchCategory::Navigation)
-                .subtitle("Pull, build, tag and manage container images (Phase 4)"),
+                .subtitle("Cached images: run, inspect size and remove")
+                .shortcut("⌘4"),
             SearchItem::new("nav:volumes", "Volumes", SearchCategory::Navigation)
-                .subtitle("Persistent volume storage and disk usage (Phase 5)"),
+                .subtitle("Persistent volumes: disk usage, users, create and prune")
+                .shortcut("⌘5"),
             SearchItem::new("nav:networks", "Networks", SearchCategory::Navigation)
-                .subtitle("Container network bridges, DNS and subnets (Phase 5)"),
+                .subtitle("Bridge networks: subnets, members, connect and create")
+                .shortcut("⌘6"),
             SearchItem::new("nav:machines", "Machines", SearchCategory::Navigation)
                 .subtitle("Virtual machine configuration and hardware (Phase 6)"),
             SearchItem::new("nav:terminal", "Terminal", SearchCategory::Navigation)
@@ -56,12 +59,7 @@ impl SearchService {
         containers
             .iter()
             .map(|c| {
-                let sub = format!(
-                    "{} · {} · {}",
-                    c.image,
-                    c.state.label(),
-                    c.id.short()
-                );
+                let sub = format!("{} · {} · {}", c.image, c.state.label(), c.id.short());
                 SearchItem::new(
                     format!("container:{}", c.id.as_str()),
                     &c.name,
@@ -77,12 +75,9 @@ impl SearchService {
         QuickAction::ALL
             .iter()
             .map(|a| {
-                let item = SearchItem::new(
-                    format!("action:{:?}", a),
-                    a.label(),
-                    SearchCategory::Action,
-                )
-                .subtitle(a.description());
+                let item =
+                    SearchItem::new(format!("action:{:?}", a), a.label(), SearchCategory::Action)
+                        .subtitle(a.description());
                 if !a.shortcut().is_empty() {
                     item.shortcut(a.shortcut())
                 } else {

@@ -27,28 +27,26 @@ pub fn render_recent_activity(theme: &Theme, activity_feed: &ActivityFeed) -> Di
     let mut card = Card::with_title("Recent Activity");
 
     if recent.is_empty() {
-        card = card.child(
-            div()
-                .p_6()
-                .text_center()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme.muted))
-                        .child("No activity recorded yet"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(theme.faint))
-                        .child("Operations on containers and engine events show here in real-time."),
-                ),
-        );
+        card =
+            card.child(
+                div()
+                    .p_6()
+                    .text_center()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.muted))
+                            .child("No activity recorded yet"),
+                    )
+                    .child(div().text_xs().text_color(rgb(theme.faint)).child(
+                        "Operations on containers and engine events show here in real-time.",
+                    )),
+            );
         return card.render(theme);
     }
 
@@ -67,7 +65,14 @@ pub fn render_recent_activity(theme: &Theme, activity_feed: &ActivityFeed) -> Di
                     ("✕", theme.danger)
                 }
             },
-            DomainEvent::ContainerActionFailed { .. } => ("⚠", theme.danger),
+            DomainEvent::ContainerActionFailed { .. }
+            | DomainEvent::ResourceChangeFailed { .. } => ("⚠", theme.danger),
+            DomainEvent::ResourceChanged { change, .. }
+                if change.starts_with("removed") || change.starts_with("pruned") =>
+            {
+                ("✕", theme.muted)
+            }
+            DomainEvent::ResourceChanged { .. } => ("＋", theme.info),
         };
 
         let row = div()

@@ -27,6 +27,7 @@ futures = "0.3"
 kai-domain = { path = "../crates/kai-domain" }
 kai-application = { path = "../crates/kai-application" }
 kai-adapter-kiri = { path = "../crates/kai-adapter-kiri" }
+kai-adapter-host = { path = "../crates/kai-adapter-host" }
 kai-testkit = { path = "../crates/kai-testkit" }
 kai-ui = { path = "crates/kai-ui" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "f82a87d29a229fb16dfc5796f72f375bf372e442" }

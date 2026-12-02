@@ -10,17 +10,23 @@ pub mod activity;
 pub mod containers;
 pub mod engine;
 mod error;
+pub mod hostports;
+pub mod networks;
 pub mod overview;
 pub mod search;
 pub mod settings;
+pub mod volumes;
 
 pub use activity::ActivityFeed;
 pub use containers::{
     ActionOutcome, ContainerActionRequest, ContainerList, ContainerService, EngineStatus,
-    ListContainers, WatchNotice,
+    ListContainers, RemoveImageRequest, WatchNotice,
 };
 pub use engine::{EngineService, EngineStart};
 pub use error::AppError;
+pub use hostports::PortCheckService;
+pub use networks::{NetworkService, RemoveNetworkRequest};
 pub use overview::OverviewService;
 pub use search::SearchService;
 pub use settings::SettingsService;
+pub use volumes::{PrunePreview, RemoveVolumeRequest, VolumeList, VolumeService};

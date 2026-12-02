@@ -4,9 +4,14 @@
 use std::sync::Arc;
 
 use gpui::TestApp;
-use kai_application::{ActivityFeed, ContainerService, EngineService};
+use kai_application::{
+    ActivityFeed, ContainerService, EngineService, NetworkService, PortCheckService, VolumeService,
+};
 use kai_domain::{ContainerAction, ContainerId, ContainerState, RuntimeError};
-use kai_testkit::{FakeEvents, FakeLauncher, FakeRuntime, FixedClock, container};
+use kai_testkit::{
+    FakeEvents, FakeLauncher, FakeNetworks, FakePortProbe, FakeRuntime, FakeVolumes, FixedClock,
+    container, network, volume,
+};
 use kai_ui::model::{RowButton, Section};
 use kai_ui::{Notice, Services, Shell, ShellOptions};
 
@@ -14,6 +19,9 @@ struct Harness {
     app: TestApp,
     runtime: Arc<FakeRuntime>,
     activity: Arc<ActivityFeed>,
+    volumes: Arc<FakeVolumes>,
+    networks: Arc<FakeNetworks>,
+    probe: Arc<FakePortProbe>,
 }
 
 fn harness() -> Harness {
@@ -28,6 +36,15 @@ fn harness() -> Harness {
         app,
         runtime,
         activity,
+        volumes: Arc::new(FakeVolumes::with(vec![
+            volume("pg-data", Some(4096), &["web"]),
+            volume("old-cache", Some(2048), &[]),
+        ])),
+        networks: Arc::new(FakeNetworks::with(vec![
+            network("bridge", Some("172.17.0.0/16"), &["web"]),
+            network("host", None, &[]),
+        ])),
+        probe: Arc::new(FakePortProbe::default()),
     }
 }
 
@@ -46,10 +63,22 @@ fn services_with(h: &Harness, launcher: Option<Arc<FakeLauncher>>) -> Services {
         h.activity.clone(),
         Arc::new(FixedClock::epoch()),
     ));
+    let clock = Arc::new(FixedClock::epoch());
     Services {
         containers,
         activity: h.activity.clone(),
         engine,
+        volumes: Arc::new(VolumeService::new(
+            h.volumes.clone(),
+            h.activity.clone(),
+            clock.clone(),
+        )),
+        networks: Arc::new(NetworkService::new(
+            h.networks.clone(),
+            h.activity.clone(),
+            clock,
+        )),
+        ports: Arc::new(PortCheckService::new(h.probe.clone())),
     }
 }
 
@@ -520,4 +549,348 @@ fn a_failed_start_says_why() {
             matches!(shell.notice(), Some(Notice::Failed(m)) if m.contains("the VM did not boot"))
         );
     });
+}
+
+// ------------------------------------------------- Phase 4 and 5 (infrastructure)
+
+use kai_domain::{ContainerCreateRequest, ImageRef, NetworkId, PortOwner, VolumeName};
+use kai_ui::infra::PendingConfirm;
+
+fn opened(h: &mut Harness) -> gpui::TestAppWindow<Shell> {
+    let s = services(h);
+    let window = h
+        .app
+        .open_window(|window, cx| Shell::new(s, QUIET, window, cx));
+    h.app.run_until_parked();
+    window
+}
+
+fn notice(window: &gpui::TestAppWindow<Shell>) -> Option<Notice> {
+    window.read(|shell, _| shell.notice().cloned())
+}
+
+#[test]
+fn shortcuts_reach_volumes_and_networks() {
+    let mut h = harness();
+    let mut window = opened(&mut h);
+    window.simulate_keystrokes("secondary-5");
+    window.read(|shell, _| assert_eq!(shell.section(), Section::Volumes));
+    window.simulate_keystrokes("secondary-6");
+    window.read(|shell, _| assert_eq!(shell.section(), Section::Networks));
+    window.read(|shell, _| {
+        assert_eq!(shell.infra().volumes.volumes.len(), 2);
+        assert_eq!(shell.infra().networks.len(), 2);
+    });
+}
+
+#[test]
+fn a_volume_is_removed_only_after_confirm() {
+    let mut h = harness();
+    let mut window = opened(&mut h);
+    let name = VolumeName::new("old-cache").unwrap();
+    window.update(|shell, _, cx| shell.ask_confirm(PendingConfirm::RemoveVolume(name.clone()), cx));
+    h.app.run_until_parked();
+    assert!(h.volumes.exists("old-cache"), "asking is not doing");
+    window.update(|shell, _, cx| shell.run_confirmed(cx));
+    h.app.run_until_parked();
+    assert!(!h.volumes.exists("old-cache"));
+    assert_eq!(
+        notice(&window),
+        Some(Notice::Done("Removed volume old-cache".into()))
+    );
+    window.read(|shell, _| {
+        assert_eq!(
+            shell.infra().volumes.volumes.len(),
+            1,
+            "the list was refreshed"
+        )
+    });
+}
+
+#[test]
+fn a_volume_a_container_uses_is_refused_and_says_by_whom() {
+    let mut h = harness();
+    let mut window = opened(&mut h);
+    window.update(|shell, _, cx| {
+        shell.ask_confirm(
+            PendingConfirm::RemoveVolume(VolumeName::new("pg-data").unwrap()),
+            cx,
+        );
+        shell.run_confirmed(cx);
+    });
+    h.app.run_until_parked();
+    assert!(h.volumes.exists("pg-data"));
+    assert_eq!(
+        notice(&window),
+        Some(Notice::Failed("volume pg-data is in use by web".into()))
+    );
+}
+
+#[test]
+fn pruning_frees_only_unused_volumes() {
+    let mut h = harness();
+    let mut window = opened(&mut h);
+    window.update(|shell, _, cx| {
+        shell.ask_confirm(PendingConfirm::PruneVolumes, cx);
+        shell.run_confirmed(cx);
+    });
+    h.app.run_until_parked();
+    assert!(!h.volumes.exists("old-cache") && h.volumes.exists("pg-data"));
+    assert_eq!(
+        notice(&window),
+        Some(Notice::Done("Pruned 1 unused volumes, freed 2.0 KB".into()))
+    );
+    assert!(
+        h.activity
+            .recent(5)
+            .iter()
+            .any(|e| e.summary().contains("pruned"))
+    );
+}
+
+#[test]
+fn a_volume_is_created_by_typing_in_its_dialog() {
+    let mut h = harness();
+    let mut window = opened(&mut h);
+    window.update(|shell, _, cx| shell.open_volume_form(cx));
+    window.simulate_keystrokes("c a c h e - 2 enter");
+    h.app.run_until_parked();
+    assert!(h.volumes.exists("cache-2"));
+    window.read(|shell, _| assert!(shell.infra().volume_form.is_none(), "the dialog closed"));
+}
+
+#[test]
+fn a_network_is_created_from_its_dialog_with_a_subnet() {
+    let mut h = harness();
+    let mut window = opened(&mut h);
+    window.update(|shell, _, cx| shell.open_network_form(cx));
+    window.simulate_keystrokes("d a t a tab 1 0 . 4 0 . 0 . 0 / 2 4 enter");
+    h.app.run_until_parked();
+    window.read(|shell, _| {
+        assert!(shell.infra().network_form.is_none());
+        let data = shell
+            .infra()
+            .networks
+            .iter()
+            .find(|n| n.name == "data")
+            .expect("created and listed");
+        assert_eq!(data.subnet.unwrap().to_string(), "10.40.0.0/24");
+    });
+}
+
+#[test]
+fn an_invalid_network_keeps_its_dialog_open_with_the_reason() {
+    let mut h = harness();
+    let mut window = opened(&mut h);
+    window.update(|shell, _, cx| shell.open_network_form(cx));
+    window.simulate_keystrokes("b r i d g e enter");
+    h.app.run_until_parked();
+    window.read(|shell, _| {
+        let form = shell.infra().network_form.as_ref().expect("still open");
+        assert!(
+            form.error.as_deref().unwrap_or("").contains("built-in"),
+            "{:?}",
+            form.error
+        );
+    });
+    assert!(!h.networks.exists("bridge-2"));
+}
+
+#[test]
+fn containers_connect_and_disconnect_without_restarting() {
+    let mut h = harness();
+    let mut window = opened(&mut h);
+    let bridge = NetworkId::new("bridge").unwrap();
+    window.update(|shell, _, cx| shell.open_connect(bridge.clone(), cx));
+    window.update(|shell, _, cx| {
+        shell.connect_container(bridge.clone(), id("old"), "old".into(), cx)
+    });
+    h.app.run_until_parked();
+    assert!(h.networks.member("bridge", "old"));
+    assert_eq!(notice(&window), Some(Notice::Done("Connected old".into())));
+    window.read(|shell, _| assert!(shell.infra().connect_to.is_none()));
+    window.update(|shell, _, cx| {
+        shell.disconnect_container(bridge.clone(), id("old"), "old".into(), cx)
+    });
+    h.app.run_until_parked();
+    assert!(!h.networks.member("bridge", "old"));
+    assert_eq!(
+        h.runtime.calls(),
+        [],
+        "no container was stopped or restarted"
+    );
+}
+
+#[test]
+fn a_network_with_containers_is_not_removed() {
+    let mut h = harness();
+    h.networks = Arc::new(FakeNetworks::with(vec![network("app", None, &["web"])]));
+    let mut window = opened(&mut h);
+    window.update(|shell, _, cx| {
+        shell.ask_confirm(
+            PendingConfirm::RemoveNetwork(NetworkId::new("app").unwrap()),
+            cx,
+        );
+        shell.run_confirmed(cx);
+    });
+    h.app.run_until_parked();
+    assert!(h.networks.exists("app"));
+    assert_eq!(
+        notice(&window),
+        Some(Notice::Failed("network app is in use by web".into()))
+    );
+}
+
+#[test]
+fn an_image_is_removed_only_after_confirm() {
+    let mut h = harness();
+    let mut window = opened(&mut h);
+    window.update(|shell, _, cx| shell.delete_image("redis:alpine", cx));
+    h.app.run_until_parked();
+    assert!(h.runtime.has_image("redis:alpine"), "Remove only asks");
+    window.read(|shell, _| {
+        assert_eq!(
+            shell.infra().confirm,
+            Some(PendingConfirm::RemoveImage(
+                ImageRef::new("redis:alpine").unwrap()
+            ))
+        )
+    });
+    window.update(|shell, _, cx| shell.run_confirmed(cx));
+    h.app.run_until_parked();
+    assert!(!h.runtime.has_image("redis:alpine"));
+    window.read(|shell, _| assert_eq!(shell.images().len(), 1));
+}
+
+#[test]
+fn cancel_leaves_everything_as_it_was() {
+    let mut h = harness();
+    let mut window = opened(&mut h);
+    window.update(|shell, _, cx| {
+        shell.ask_confirm(PendingConfirm::PruneVolumes, cx);
+        shell.cancel_confirm(cx);
+        shell.run_confirmed(cx);
+    });
+    h.app.run_until_parked();
+    assert!(h.volumes.exists("old-cache"));
+    assert_eq!(notice(&window), None);
+}
+
+fn create_req(ports: &[(u16, u16)]) -> ContainerCreateRequest {
+    ContainerCreateRequest {
+        image: "postgres:17".into(),
+        name: Some("db2".into()),
+        port_mappings: ports.to_vec(),
+        env_vars: vec![],
+        sysctls: vec![],
+        init: false,
+    }
+}
+
+#[test]
+fn a_taken_host_port_holds_the_create_back_and_remap_uses_a_free_one() {
+    let mut h = harness();
+    h.probe.take(
+        5432,
+        Some(PortOwner {
+            pid: 812,
+            process: "postgres".into(),
+        }),
+    );
+    let mut window = opened(&mut h);
+    window.update(|shell, _, cx| shell.submit_create_container(create_req(&[(5432, 5432)]), cx));
+    h.app.run_until_parked();
+    assert!(
+        h.runtime.created_requests().is_empty(),
+        "nothing is created while the port is taken"
+    );
+    window.read(|shell, _| {
+        let pc = shell.port_conflict().expect("the conflict dialog is open");
+        assert_eq!(
+            pc.conflicts[0].describe(),
+            "Port 5432/tcp is already used by postgres (PID 812); 5433 is free"
+        );
+    });
+    window.update(|shell, _, cx| shell.accept_port_remap(cx));
+    h.app.run_until_parked();
+    assert_eq!(
+        h.runtime.created_requests()[0].port_mappings,
+        [(5433, 5432)]
+    );
+    window.read(|shell, _| assert!(shell.port_conflict().is_none()));
+}
+
+#[test]
+fn free_ports_create_at_once_and_back_to_edit_creates_nothing() {
+    let mut h = harness();
+    h.probe.take(80, None);
+    let mut window = opened(&mut h);
+    window.update(|shell, _, cx| shell.submit_create_container(create_req(&[(8088, 80)]), cx));
+    h.app.run_until_parked();
+    assert_eq!(h.runtime.created_requests().len(), 1);
+    window.update(|shell, _, cx| shell.submit_create_container(create_req(&[(80, 80)]), cx));
+    h.app.run_until_parked();
+    window.update(|shell, _, cx| shell.dismiss_port_conflict(cx));
+    h.app.run_until_parked();
+    assert_eq!(
+        h.runtime.created_requests().len(),
+        1,
+        "back to edit creates nothing"
+    );
+}
+
+#[test]
+fn the_infrastructure_screens_and_dialogs_render() {
+    let mut h = harness();
+    h.probe.take(5432, None);
+    let mut window = opened(&mut h);
+    for section in [Section::Volumes, Section::Networks, Section::Images] {
+        window.update(|shell, _, cx| shell.show(section, cx));
+        window.draw();
+    }
+    window.update(|shell, _, cx| {
+        shell.ask_confirm(PendingConfirm::PruneVolumes, cx);
+        shell.show(Section::Volumes, cx);
+    });
+    window.draw();
+    window.update(|shell, _, cx| shell.open_volume_form(cx));
+    window.draw();
+    window.update(|shell, _, cx| shell.open_network_form(cx));
+    window.draw();
+    window.update(|shell, _, cx| shell.open_connect(NetworkId::new("bridge").unwrap(), cx));
+    window.draw();
+    window.update(|shell, _, cx| {
+        shell.close_infra_dialogs(cx);
+        shell.submit_create_container(create_req(&[(5432, 5432)]), cx);
+    });
+    h.app.run_until_parked();
+    window.draw();
+}
+
+#[test]
+fn escape_closes_dialogs_and_cancels_confirmations_first() {
+    let mut h = harness();
+    let mut window = opened(&mut h);
+    window.update(|shell, _, cx| shell.open_network_form(cx));
+    window.simulate_keystrokes("escape");
+    window.read(|shell, _| assert!(shell.infra().network_form.is_none()));
+    window.update(|shell, _, cx| shell.ask_confirm(PendingConfirm::PruneVolumes, cx));
+    window.simulate_keystrokes("escape");
+    window.read(|shell, _| assert_eq!(shell.infra().confirm, None));
+    assert!(h.volumes.exists("old-cache"));
+}
+
+#[test]
+fn enter_in_the_port_conflict_dialog_uses_the_free_ports() {
+    let mut h = harness();
+    h.probe.take(6379, None);
+    let mut window = opened(&mut h);
+    window.update(|shell, _, cx| shell.submit_create_container(create_req(&[(6379, 6379)]), cx));
+    h.app.run_until_parked();
+    window.simulate_keystrokes("enter");
+    h.app.run_until_parked();
+    assert_eq!(
+        h.runtime.created_requests()[0].port_mappings,
+        [(6380, 6379)]
+    );
 }

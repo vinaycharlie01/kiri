@@ -16,12 +16,16 @@ use std::fmt;
 use std::ops::ControlFlow;
 use std::time::SystemTime;
 
+use crate::container::Protocol;
 use crate::container::{
     Container, ContainerAction, ContainerCreateRequest, ContainerDetails, ContainerId,
 };
 use crate::engine::{EngineEvent, EngineInfo};
 use crate::event::DomainEvent;
-use crate::image::ContainerImage;
+use crate::hostport::PortAvailability;
+use crate::image::{ContainerImage, ImageRef};
+use crate::network::{Network, NetworkCreateRequest, NetworkId};
+use crate::volume::{Volume, VolumeCreateRequest, VolumeName, VolumePruneReport};
 
 /// Why a runtime port call failed, normalised across engines.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,14 +78,54 @@ pub trait ContainerRuntime: Send + Sync {
     fn create_container(&self, req: &ContainerCreateRequest) -> Result<ContainerId, RuntimeError>;
 
     /// Lists locally cached container images.
-    fn list_images(&self) -> Result<Vec<ContainerImage>, RuntimeError> {
-        Ok(Vec::new())
-    }
+    fn list_images(&self) -> Result<Vec<ContainerImage>, RuntimeError>;
 
-    /// Removes a container image by ID or repo:tag.
-    fn remove_image(&self, _id: &str) -> Result<(), RuntimeError> {
-        Ok(())
-    }
+    /// Removes a container image by ID or `repository:tag`. Never forces:
+    /// the application only asks when no container uses it.
+    fn remove_image(&self, image: &ImageRef) -> Result<(), RuntimeError>;
+}
+
+/// Named volumes.
+pub trait VolumePort: Send + Sync {
+    /// Every volume, with its measured size and the containers that mount it.
+    fn list_volumes(&self) -> Result<Vec<Volume>, RuntimeError>;
+
+    fn create_volume(&self, req: &VolumeCreateRequest) -> Result<Volume, RuntimeError>;
+
+    /// Removes a volume. Never forces: the application checks it is unused.
+    fn remove_volume(&self, name: &VolumeName) -> Result<(), RuntimeError>;
+
+    /// Removes every volume no container uses (named ones included).
+    fn prune_volumes(&self) -> Result<VolumePruneReport, RuntimeError>;
+}
+
+/// Container networks.
+pub trait NetworkPort: Send + Sync {
+    /// Every network, with the containers attached and their addresses.
+    fn list_networks(&self) -> Result<Vec<Network>, RuntimeError>;
+
+    /// Creates a network and returns its ID.
+    fn create_network(&self, req: &NetworkCreateRequest) -> Result<NetworkId, RuntimeError>;
+
+    fn remove_network(&self, id: &NetworkId) -> Result<(), RuntimeError>;
+
+    /// Attaches a container, running or not, without restarting it.
+    fn connect_container(
+        &self,
+        network: &NetworkId,
+        container: &ContainerId,
+    ) -> Result<(), RuntimeError>;
+
+    fn disconnect_container(
+        &self,
+        network: &NetworkId,
+        container: &ContainerId,
+    ) -> Result<(), RuntimeError>;
+}
+
+/// Whether a port is free on this machine, and who holds it if not.
+pub trait PortProbe: Send + Sync {
+    fn probe(&self, port: u16, protocol: Protocol) -> PortAvailability;
 }
 
 /// The engine's stream of things happening.

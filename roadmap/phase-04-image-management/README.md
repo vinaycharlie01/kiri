@@ -52,12 +52,14 @@ Provide a complete container image management interface: list local images, pull
 - [x] **3.5 Testkit & Verification**
   - [x] Implement `list_images` on `FakeRuntime` in `kai-testkit`.
   - [x] Add headless GPUI test in `desktop/crates/kai-ui/tests/shell.rs` verifying image listing and run actions.
-  - [ ] Connect `Run` button on an image row to pre-fill the Container Creation dialog with this image.
-  - [ ] Build in-place destructive confirmation for image deletion.
-- [ ] **3.5 Testkit & Architecture Verification**
-  - [ ] Implement `FakeImageRegistry` in `kai-testkit`.
-  - [ ] Add unit tests verifying image size formatting and layer progression.
-  - [ ] Add architecture test rule verifying `kai-ui` never touches image registry network adapters directly.
+  - [x] Connect `Run` button on an image row to pre-fill the Container Creation dialog with this image (disabled for untagged `<none>` images, which cannot be run by name).
+  - [x] Build in-place destructive confirmation for image deletion: Remove turns into Confirm remove / Cancel; Escape cancels.
+- [x] **3.5 Testkit & Architecture Verification**
+  - [x] Stateful image store on `FakeRuntime` (`set_images`, `has_image`), standing in for a `FakeImageRegistry`: removal really removes, so tests see the effect.
+  - [x] `RemoveImageRequest` in `ContainerService`: confirmation required, image must exist, refused while a container uses it (`ImageRef` value object validates the reference first).
+  - [x] Unit tests for image size formatting (`kai_domain::format_size`) and `repo:tag` splitting (registry ports are not mistaken for tags).
+  - [ ] Layer-by-layer pull progress: not built. The pull is one blocking request; streaming progress needs the engine's progress stream and moves to a later phase.
+  - [x] Architecture rule: `the_ui_never_touches_infrastructure` in `kai-testkit/tests/architecture.rs` already refuses any `kai-adapter-*` dependency from `kai-ui`, so no image-specific rule is needed.
 
 ---
 

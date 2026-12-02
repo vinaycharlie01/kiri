@@ -58,8 +58,8 @@ Kai Desktop adopts the **Rune UI Framework** (`/Users/vinaykumarva/aisi/kiri/run
 | **01** | [Rune GPU Foundation & Design System](phase-01-gpui-design-system/README.md) | Presentation | `[COMPLETED]` | `rune-core` tokens, `rune-kit` components, `rune-motion` |
 | **02** | [Overview Dashboard & Global Navigation](phase-02-overview-dashboard-navigation/README.md) | Core | `[COMPLETED]` | `rune::Latest` for ⌘K search, `virtual_rows`, live stat dials |
 | **03** | [Container Management (Deep Lifecycle & Inspection)](phase-03-container-management/README.md) | Infrastructure | `[COMPLETED]` | `rune-edit` Env/Port editors, 12-tab inspector, `rune::machine` |
-| **04** | [Image Management & Registry Integration](phase-04-image-management/README.md) | Infrastructure | `[PLANNED]` | `rune-image` content-addressed caching, layer breakdown |
-| **05** | [Storage (Volumes) & Network Management](phase-05-volumes-networks/README.md) | Infrastructure | `[PLANNED]` | `rune-kit` SplitPanel, visual IP/volume graph |
+| **04** | [Image Management & Registry Integration](phase-04-image-management/README.md) | Infrastructure | `[COMPLETED]` | `rune-image` content-addressed caching, layer breakdown |
+| **05** | [Storage (Volumes) & Network Management](phase-05-volumes-networks/README.md) | Infrastructure | `[COMPLETED]` | `rune-kit` SplitPanel, visual IP/volume graph |
 | **06** | [Virtual Machines & Virtualization](phase-06-virtual-machines/README.md) | Infrastructure | `[PLANNED]` | MicroVM lifecycle, CPU/RAM sliders using `rune-motion` |
 | **07** | [Developer Tools: Embedded Terminal & Logs](phase-07-terminal-logs/README.md) | Dev Tools | `[PLANNED]` | `rune-text` GPU terminal buffer, virtualized log viewer |
 | **08** | [AI Workspace: Models, Providers & Agents](phase-08-ai-models-agents/README.md) | AI Workspace | `[PLANNED]` | Streaming token reveals with `step_growth`, `rune-kit/markdown` |

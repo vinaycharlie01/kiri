@@ -15,6 +15,13 @@ rune-core.workspace = true
 rune-motion.workspace = true
 rune-kit.workspace = true
 
+# Linux only: two fontique versions share one yeslogic-fontconfig-sys. Rune's
+# fontique 0.12 turns on its `dlopen` feature, which changes the crate's API;
+# gpui-ce's fontique 0.11 (through parley) then fails to compile unless it
+# uses `dlopen` too. Not used directly: it only makes both agree.
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique-gpui = { package = "fontique", version = "=0.11.1", features = ["fontconfig-dlopen"] }
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 kai-testkit.workspace = true
