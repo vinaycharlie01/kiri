@@ -1,0 +1,74 @@
+# Rune Migration — Kai's desktop moves from GPUI to Rune
+
+**Status:** `[IN PROGRESS]` — R1 done, R2 partly done, R3 and R4 planned
+**Rune revision:** `f82a87d29a229fb16dfc5796f72f375bf372e442` (pinned in `desktop/Cargo.toml`)
+
+---
+
+## 1. Why this migration exists
+
+The roadmap describes Kai's desktop as built on Rune. Until this migration, it was not:
+`kai-ui` drew every screen with GPUI (`gpui-ce`). From Rune it borrowed only a few
+enums (`rune_kit::ButtonVariant`, `BadgeVariant`), motion timing constants, `TableState`
+and the `rune_core::machine` types. Rune is a complete UI framework of its own (element
+tree, layout, renderer, text, windows), so its components cannot be drawn inside a GPUI
+window. Using Rune properly means replacing GPUI in the views.
+
+The domain, application and adapter crates do not change: the UI is a driving adapter,
+and only it moves.
+
+## 2. How Kai uses Rune
+
+| Need | Rune |
+|---|---|
+| State and views | One `Kai` state; `fn view(&Kai, &mut Cx<Kai>) -> El`; handlers mutate the state and the view re-runs |
+| Shell | `rune_kit::SplitView` with `Sidebar`, `SidebarSection`, `SidebarRow`, `Toolbar` |
+| Components | `rune-kit`: `Button`, `Badge`, `Card`, `Table`, `Switch`, `Toast`, `Dialog`, `TextInput`/`Field` (R3), `Combobox` (R4) |
+| Theme | `Kit::from_palette` from one seed per appearance (`theme.rs`) |
+| Blocking use cases | `rune::task::spawn` on Rune's task pool; the answer returns over a channel, the window's `Waker` wakes `poll`, which applies it (`jobs.rs`) |
+| Engine events | A service thread follows the event stream and asks for refreshes through the same channel |
+| Modes and timers | `rune::machine` (`sync.rs`: one load at a time, a burst of events costs two loads, the periodic refresh is a timer event fed back by `poll`) |
+| Shortcuts | `rune::Chord` (`mod+1` is ⌘1 on macOS, Ctrl+1 elsewhere) |
+| Network map (R3) | `rune-mermaid` through `rune-kit`'s `mermaid` feature |
+| Tests | `App::headless_runtime`: real layout and input, jobs inline, deterministic |
+| Screenshots | `kai-rune --snap out.png --at 1.5 --settle` |
+
+## 3. Phases
+
+The new UI lives in `desktop/crates/kai-ui-rune` and runs as the `kai-rune` binary of
+`kai-desktop`, which shares the composition root (`kai_desktop::wire`) with `kai`. The GPUI
+build stays the shipped app until R4 switches over.
+
+- [x] **R1 — Foundation**
+  - [x] `kai-ui-rune` crate, classified as a UI crate by the architecture tests (no adapter dependencies).
+  - [x] Kai theme as a `rune-kit` kit, light and dark.
+  - [x] Job runner on `rune::task` with `Waker` and `poll`; inline in tests.
+  - [x] Refresh state machine with periodic refresh and engine-event refreshes.
+  - [x] Shell: split view, grouped sidebar with counts, planned entries shown with their phase and inert, toolbar with engine status and Refresh.
+  - [x] Shortcuts: ⌘1 Overview, ⌘2 Containers, ⌘3/⌘, Settings, ⌘4 Images, ⌘5 Volumes, ⌘6 Networks, ⌘R Refresh, Escape cancels a confirmation.
+  - [x] Notices as `rune-kit` toasts: done notices fade after 4 s (a timer, so an idle window wakes for it), failures stay until closed.
+  - [x] `kai-rune` binary over the real engine; composition root shared as `kai_desktop::wire`.
+- [ ] **R2 — Overview and Containers**
+  - [x] Overview: engine card (with Start engine when it is not running), stat tiles that open their section, running containers with Stop, recent activity. Real numbers only; the GPUI Overview's estimated figures are not carried over.
+  - [x] Containers: `rune-kit` table with state badge, ports, status and the actions each state allows; Kill and Remove ask again in place; Show stopped.
+  - [ ] Container inspector (`SplitView` inspector pane) with its tabs.
+  - [ ] Create Container dialog (`Dialog`, `Field`, `TextInput`) with the port pre-flight and remap.
+- [ ] **R3 — Images, Volumes, Networks**
+  - [ ] Images table with Run (opens Create prefilled) and confirmed Remove; Pull.
+  - [ ] Volumes with sizes and users, create dialog, confirmed remove and prune preview.
+  - [ ] Networks with a `rune-mermaid` topology, create dialog with subnet and gateway, connect and disconnect.
+- [ ] **R4 — Settings, palette, switch-over**
+  - [ ] Settings screen; theme switch with `Tx::color_motion`.
+  - [ ] Command palette (⌘K) on `rune-kit`'s `Combobox`/`PopupList` with `rune::Latest` for search.
+  - [ ] `kai` runs the Rune UI; `Kai.app` bundles it (xtask), CI builds it.
+  - [ ] Delete the GPUI `kai-ui`, rename `kai-ui-rune` to `kai-ui`, drop `gpui`, `gpui_platform` and the Linux `fontique` alignment.
+
+## 4. Verification
+
+```bash
+cd desktop
+cargo test -p kai-ui-rune                       # unit tests and headless Runtime tests
+cargo test -p kai-testkit --test architecture --manifest-path ../Cargo.toml
+KIRI_SOCKET=/path/to/docker.sock KAI_THEME=dark cargo run -p kai-desktop --bin kai-rune
+KIRI_SOCKET=/path/to/docker.sock cargo run -p kai-desktop --bin kai-rune -- --snap overview.png --at 1.5 --settle
+```

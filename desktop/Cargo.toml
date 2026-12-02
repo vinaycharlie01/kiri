@@ -30,6 +30,7 @@ kai-adapter-kiri = { path = "../crates/kai-adapter-kiri" }
 kai-adapter-host = { path = "../crates/kai-adapter-host" }
 kai-testkit = { path = "../crates/kai-testkit" }
 kai-ui = { path = "crates/kai-ui" }
+kai-ui-rune = { path = "crates/kai-ui-rune" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "f82a87d29a229fb16dfc5796f72f375bf372e442" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "f82a87d29a229fb16dfc5796f72f375bf372e442" }
 rune-core = { git = "https://github.com/anomalyco/rune", rev = "f82a87d29a229fb16dfc5796f72f375bf372e442" }

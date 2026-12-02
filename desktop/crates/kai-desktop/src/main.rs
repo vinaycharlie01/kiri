@@ -14,30 +14,15 @@
 //! Kai starts that one. `--kiri PATH` (or `KAI_KIRI_BIN`) names another.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
-use kai_adapter_host::HostPortProbe;
-use kai_adapter_kiri::{KiriEngine, KiriLauncher};
-use kai_application::{
-    ActivityFeed, ContainerService, EngineService, NetworkService, PortCheckService, VolumeService,
-};
-use kai_domain::{Clock, EngineLauncher};
+use kai_adapter_kiri::KiriEngine;
 use kai_ui::{Services, Shell, ShellOptions, ThemePreference};
 
 /// The product's name, in one place: the fork's own brand, kept separate
 /// from upstream Kiri's (see docs/ai-platform/IMPLEMENTATION_ROADMAP.md).
 const PRODUCT: &str = "Kai";
-
-/// The system clock, as the `Clock` port.
-struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> SystemTime {
-        SystemTime::now()
-    }
-}
 
 const USAGE: &str = "usage: kai [--socket PATH] [--kiri PATH] [--theme system|dark|light]";
 
@@ -99,34 +84,14 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
 }
 
 fn services(engine: KiriEngine, kiri: Option<PathBuf>) -> Services {
-    let launcher = kiri
-        .map(|bin| Arc::new(KiriLauncher::new(bin, engine.socket())) as Arc<dyn EngineLauncher>);
-    let engine = Arc::new(engine);
-    let engine_service = Arc::new(EngineService::new(engine.clone(), launcher));
-    let activity = Arc::new(ActivityFeed::new(200));
-    let clock = Arc::new(SystemClock);
-    let containers = Arc::new(ContainerService::new(
-        engine.clone(),
-        engine.clone(),
-        activity.clone(),
-        clock.clone(),
-    ));
-    // The Kiri engine is also the volume and network port; this machine's
-    // ports are checked by the host adapter.
-    let volumes = Arc::new(VolumeService::new(
-        engine.clone(),
-        activity.clone(),
-        clock.clone(),
-    ));
-    let networks = Arc::new(NetworkService::new(engine, activity.clone(), clock));
-    let ports = Arc::new(PortCheckService::new(Arc::new(HostPortProbe)));
+    let w = kai_desktop::wire(engine, kiri);
     Services {
-        containers,
-        activity,
-        engine: engine_service,
-        volumes,
-        networks,
-        ports,
+        containers: w.containers,
+        activity: w.activity,
+        engine: w.engine,
+        volumes: w.volumes,
+        networks: w.networks,
+        ports: w.ports,
     }
 }
 

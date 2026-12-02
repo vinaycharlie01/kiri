@@ -5,6 +5,10 @@
 
 ---
 
+> **Where the UI stands:** the shipped desktop still draws its screens with GPUI and only borrows
+> a few Rune types. The move to Rune proper is [Rune Migration](rune-migration/README.md): the
+> Rune build runs as `kai-rune` and replaces the GPUI build screen by screen.
+
 ## 1. Rune Framework Architecture for Kai Desktop
 
 Kai Desktop adopts the **Rune UI Framework** (`/Users/vinaykumarva/aisi/kiri/rune` — wgpu + winit, Apple Metal 120Hz GPU springs, native text editing via `rune-edit`, and components via `rune-kit`). Rune eliminates the UI bugs, focus quirks, and platform lock-in of traditional UI toolkits.
