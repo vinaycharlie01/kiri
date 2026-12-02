@@ -24,6 +24,7 @@ use crate::infra::{InfraDialog, InfraForms, Pending};
 use crate::inspector::{Inspector, Tab};
 use crate::jobs::{Apply, Jobs};
 use crate::model::{Section, done_notice};
+use crate::palette::Palette;
 use crate::sync::{self, Sync, SyncEffect, SyncEvent};
 use crate::theme::{Kits, ThemePreference};
 
@@ -120,6 +121,8 @@ pub struct Kai {
     pub pending: Option<Pending>,
     pub dialog: InfraDialog,
     pub forms: InfraForms,
+    /// The command palette, when open.
+    pub palette: Option<Palette>,
     /// Image, volume and network jobs out.
     pub(crate) infra_running: u32,
     pub notices: Vec<Notice>,
@@ -167,6 +170,7 @@ impl Kai {
             pending: None,
             dialog: InfraDialog::default(),
             forms: InfraForms::default(),
+            palette: None,
             infra_running: 0,
             notices: Vec::new(),
             next_notice: 0,

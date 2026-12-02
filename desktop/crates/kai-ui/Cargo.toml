@@ -1,29 +1,18 @@
 [package]
 name = "kai-ui"
-description = "Kai's native desktop views (GPUI). A driving adapter: it calls application use cases and never touches infrastructure."
+description = "Kai's native desktop views on the Rune framework. A driving adapter: it calls application use cases and never touches infrastructure."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-gpui.workspace = true
-futures.workspace = true
 kai-domain.workspace = true
 kai-application.workspace = true
-rune-core.workspace = true
-rune-motion.workspace = true
-rune-kit.workspace = true
-
-# Linux only: two fontique versions share one yeslogic-fontconfig-sys. Rune's
-# fontique 0.12 turns on its `dlopen` feature, which changes the crate's API;
-# gpui-ce's fontique 0.11 (through parley) then fails to compile unless it
-# uses `dlopen` too. Not used directly: it only makes both agree.
-[target.'cfg(target_os = "linux")'.dependencies]
-fontique-gpui = { package = "fontique", version = "=0.11.1", features = ["fontconfig-dlopen"] }
+rune.workspace = true
+rune-kit = { workspace = true, features = ["mermaid"] }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
 kai-testkit.workspace = true
 
 [lints]

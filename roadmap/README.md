@@ -5,9 +5,8 @@
 
 ---
 
-> **Where the UI stands:** the shipped desktop still draws its screens with GPUI and only borrows
-> a few Rune types. The move to Rune proper is [Rune Migration](rune-migration/README.md): the
-> Rune build runs as `kai-rune` and replaces the GPUI build screen by screen.
+> **Where the UI stands:** the desktop runs on Rune: `rune` views, `rune-kit` components and `rune-mermaid`
+> diagrams. The move from GPUI is recorded in [Rune Migration](rune-migration/README.md).
 
 ## 1. Rune Framework Architecture for Kai Desktop
 

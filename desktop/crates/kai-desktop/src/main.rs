@@ -4,7 +4,10 @@
 //! It builds them, hands them to the use cases as ports, and opens the native
 //! window. Swapping the engine (or any other adapter) is a change here only.
 //!
-//!   kai [--socket PATH] [--kiri PATH] [--theme system|dark|light]
+//!   kai [--socket PATH] [--kiri PATH] [--theme system|dark|light] [-- RUNE FLAGS]
+//!
+//! The window is drawn by Rune (`kai-ui`). Arguments after `--` go to Rune,
+//! for its headless tooling: `kai -- --snap overview.png --at 1.5 --settle`.
 //!
 //! Without `--socket`, Kai finds Kiri's engine the way Kiri's own tools do:
 //! `KIRI_SOCKET`, the Linux service's socket, or `~/.kiri/run/docker.sock`.
@@ -16,15 +19,15 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use kai_adapter_kiri::KiriEngine;
-use kai_ui::{Services, Shell, ShellOptions, ThemePreference};
+use kai_ui::{Options, Services, ThemePreference};
 
 /// The product's name, in one place: the fork's own brand, kept separate
 /// from upstream Kiri's (see docs/ai-platform/IMPLEMENTATION_ROADMAP.md).
 const PRODUCT: &str = "Kai";
 
-const USAGE: &str = "usage: kai [--socket PATH] [--kiri PATH] [--theme system|dark|light]";
+const USAGE: &str =
+    "usage: kai [--socket PATH] [--kiri PATH] [--theme system|dark|light] [-- RUNE FLAGS]";
 
 /// What the command line asks for.
 struct Args {
@@ -32,6 +35,8 @@ struct Args {
     /// The `kiri` binary Kai may start, if any.
     kiri: Option<PathBuf>,
     theme: ThemePreference,
+    /// Everything after `--`, for Rune.
+    rune: Vec<String>,
 }
 
 /// The engine Kai ships with: `--kiri`, else `KAI_KIRI_BIN`, else `kiri`
@@ -48,7 +53,11 @@ fn bundled_kiri(
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let (mut socket, mut kiri, mut theme) = (None, None, ThemePreference::System);
-    let mut it = args.iter();
+    let (ours, rune) = match args.iter().position(|a| a == "--") {
+        Some(i) => (&args[..i], args[i + 1..].to_vec()),
+        None => (args, Vec::new()),
+    };
+    let mut it = ours.iter();
     while let Some(flag) = it.next() {
         let value = it
             .next()
@@ -80,6 +89,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         engine,
         kiri,
         theme,
+        rune,
     })
 }
 
@@ -134,41 +144,6 @@ fn our_args(raw: impl Iterator<Item = String>) -> Vec<String> {
     raw.filter(|a| !a.starts_with("-psn_")).collect()
 }
 
-/// Kai's one window, and the app brought to the front.
-fn open_main_window(services: Services, theme: ThemePreference, cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions {
-            title: Some(PRODUCT.into()),
-            ..Default::default()
-        }),
-        app_id: Some("dev.kai.desktop".into()),
-        ..Default::default()
-    };
-    let opened = cx.open_window(options, |window, cx| {
-        cx.new(|cx| {
-            Shell::new(
-                services,
-                ShellOptions {
-                    theme,
-                    ..ShellOptions::default()
-                },
-                window,
-                cx,
-            )
-        })
-    });
-    match opened {
-        Ok(_) => log("window open"),
-        Err(e) => {
-            log(&format!("cannot open a window: {e:#}"));
-            cx.quit();
-        }
-    }
-    cx.activate(true);
-}
-
 fn main() -> std::process::ExitCode {
     // A panic is logged before the default hook prints it (to no terminal,
     // when opened from Finder).
@@ -188,6 +163,7 @@ fn main() -> std::process::ExitCode {
         engine,
         kiri,
         theme,
+        rune,
     } = match parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -204,17 +180,14 @@ fn main() -> std::process::ExitCode {
         )
     ));
     let services = services(engine, kiri);
-    gpui_platform::application().run(move |cx: &mut App| {
-        kai_ui::bind_keys(cx);
-        // The window opens on the main loop's next turn, not in this
-        // callback: gpui-ce 0.3.0's macOS backend calls it while still
-        // holding its platform lock (`if let Some(callback) =
-        // platform.0.lock().finish_launching.take() { callback(); }`), and
-        // `open_window` takes that lock again. Opened from here, Kai
-        // deadlocked on a Mac: running in the Dock, with no window.
-        cx.spawn(async move |cx| cx.update(|cx| open_main_window(services, theme, cx)))
-            .detach();
-    });
+    let options = Options {
+        theme,
+        ..Options::default()
+    };
+    if let Err(e) = kai_ui::app(services, options).args(rune).try_run() {
+        log(&format!("cannot open a window: {e}"));
+        return std::process::ExitCode::FAILURE;
+    }
     std::process::ExitCode::SUCCESS
 }
 
@@ -272,6 +245,13 @@ mod tests {
                 .collect::<Vec<_>>(),
         );
         assert!(a.is_ok(), "a Finder launch must not be a usage error");
+    }
+
+    #[test]
+    fn arguments_after_a_double_dash_are_runes() {
+        let a = args(&["--theme", "light", "--", "--snap", "out.png"]).unwrap();
+        assert_eq!(a.theme, ThemePreference::Light);
+        assert_eq!(a.rune, ["--snap", "out.png"]);
     }
 
     #[test]

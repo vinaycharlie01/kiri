@@ -55,7 +55,7 @@ impl CreateForm {
     /// An empty form with `image` filled in (Run on an image row).
     pub fn for_image(image: &str) -> Self {
         Self {
-            image: TextEdit::new(image),
+            image: crate::palette::focused(image),
             name: TextEdit::new(""),
             host_port: TextEdit::new(""),
             container_port: TextEdit::new(""),

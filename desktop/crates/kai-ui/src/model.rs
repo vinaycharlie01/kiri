@@ -1,5 +1,5 @@
-//! What the views show, decided without GPUI: navigation and the buttons a
-//! container row offers. Pure, so it is unit-tested directly.
+//! What the views show, decided without a UI framework: navigation and the
+//! buttons a container row offers. Pure, so it is unit-tested directly.
 
 use kai_domain::{Container, ContainerAction};
 

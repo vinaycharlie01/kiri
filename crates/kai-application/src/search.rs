@@ -50,7 +50,7 @@ impl SearchService {
             SearchItem::new("nav:extensions", "Extensions", SearchCategory::Navigation)
                 .subtitle("Plugin ecosystem and add-ons (Phase 14)"),
             SearchItem::new("nav:settings", "Settings", SearchCategory::Navigation)
-                .subtitle("Application preferences and engine settings (Phase 15)"),
+                .subtitle("Appearance, engine details and keyboard shortcuts"),
         ]
     }
 

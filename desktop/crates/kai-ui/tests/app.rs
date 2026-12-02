@@ -12,8 +12,8 @@ use kai_testkit::{
     FakeEvents, FakeLauncher, FakeNetworks, FakePortProbe, FakeRuntime, FakeVolumes, FixedClock,
     container, network, volume,
 };
-use kai_ui_rune::model::Section;
-use kai_ui_rune::{Kai, NOTICE_SECONDS, Options, Services, ThemePreference};
+use kai_ui::model::Section;
+use kai_ui::{Kai, NOTICE_SECONDS, Options, Services, ThemePreference};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 struct Harness {
@@ -80,7 +80,7 @@ const QUIET: Options = Options {
 };
 
 fn open_with(h: &Harness, launcher: Option<Arc<FakeLauncher>>, options: Options) -> Runtime<Kai> {
-    let mut rt = kai_ui_rune::app(services(h, launcher), options)
+    let mut rt = kai_ui::app(services(h, launcher), options)
         .headless_runtime((1280.0, 820.0), Env::new(true, 1.0));
     settle(&mut rt);
     rt
@@ -179,7 +179,7 @@ fn opens_on_the_overview_with_what_the_engine_has() {
 fn the_sidebar_and_shortcuts_switch_sections() {
     let h = harness();
     let mut rt = open(&h);
-    click(&mut rt, &kai_ui_rune::nav_key(Section::Containers));
+    click(&mut rt, &kai_ui::nav_key(Section::Containers));
     assert_eq!(rt.state.section, Section::Containers);
     shortcut(&mut rt, '1');
     assert_eq!(rt.state.section, Section::Overview);
@@ -405,7 +405,7 @@ fn back_from_a_conflict_keeps_what_was_typed() {
     click(&mut rt, "conflict-back");
     assert_eq!(
         rt.state.create,
-        kai_ui_rune::create::Create::Editing { error: None }
+        kai_ui::create::Create::Editing { error: None }
     );
     assert_eq!(rt.state.create_form.host_port.text, "8080");
 }
@@ -419,7 +419,7 @@ fn selecting_a_row_opens_the_inspector_and_again_closes_it() {
     assert!(
         matches!(
             rt.state.inspector,
-            kai_ui_rune::inspector::Inspector::Open { .. }
+            kai_ui::inspector::Inspector::Open { .. }
         ),
         "{:?}",
         rt.state.inspector
@@ -531,7 +531,7 @@ fn a_volume_is_created_by_typing_in_its_dialog() {
     type_text(&mut rt, "volume-name", "cache-data");
     click(&mut rt, "infra-submit");
     assert!(h.volumes.exists("cache-data"));
-    assert_eq!(rt.state.dialog, kai_ui_rune::infra::InfraDialog::Closed);
+    assert_eq!(rt.state.dialog, kai_ui::infra::InfraDialog::Closed);
 }
 
 #[test]
@@ -606,4 +606,119 @@ fn host_and_none_offer_no_connect() {
     assert!(
         has(&rt, &format!("network-{host}-name")) && !has(&rt, &format!("network-{host}-connect"))
     );
+}
+
+// ── Palette and settings ──────────────────────────────────────────────
+
+#[test]
+fn the_palette_finds_a_section_and_return_opens_it() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, 'k');
+    assert!(rt.state.palette.is_some());
+    assert!(
+        rt.state
+            .palette_results()
+            .iter()
+            .all(|r| r.title != "Machines"),
+        "planned sections have no screen to open"
+    );
+    rt.key(KeyEvent {
+        key: Key::Text("volu".into()),
+        mods: Mods::default(),
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.palette_results()[0].title, "Volumes");
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.section, Section::Volumes);
+    assert!(rt.state.palette.is_none());
+}
+
+#[test]
+fn the_palette_opens_a_container_in_the_inspector() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, 'k');
+    rt.key(KeyEvent {
+        key: Key::Text("old".into()),
+        mods: Mods::default(),
+    });
+    settle(&mut rt);
+    let at = rt
+        .state
+        .palette_results()
+        .iter()
+        .position(|r| r.title == "old")
+        .expect("old is found");
+    for _ in 0..at {
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods::default(),
+        });
+    }
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.section, Section::Containers);
+    assert_eq!(text_of(&rt, "inspector-name").as_deref(), Some("old"));
+}
+
+#[test]
+fn escape_closes_the_palette() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, 'k');
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    settle(&mut rt);
+    assert!(rt.state.palette.is_none());
+}
+
+#[test]
+fn settings_switch_the_theme_and_show_what_the_engine_reports() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, ',');
+    assert!(text_of(&rt, "engine-fact-1").is_some_and(|t| t.contains("Docker API")));
+    click_text(&mut rt, "Light");
+    assert_eq!(rt.state.theme(), ThemePreference::Light);
+    let bg = |rt: &Runtime<Kai>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("main"))
+            .map(|e| e.fill)
+    };
+    let light = bg(&rt);
+    click_text(&mut rt, "Dark");
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_ne!(bg(&rt), light, "the screen changes colour");
+}
+
+#[test]
+fn shift_shortcut_toggles_stopped_containers() {
+    let h = harness();
+    let mut rt = open(&h);
+    let mods = Mods {
+        cmd: true,
+        shift: true,
+        ctrl: !cfg!(target_os = "macos"),
+        logo: cfg!(target_os = "macos"),
+        ..Mods::default()
+    };
+    rt.key(KeyEvent {
+        key: Key::Command('a'),
+        mods,
+    });
+    settle(&mut rt);
+    assert!(!rt.state.show_stopped);
 }

@@ -119,7 +119,7 @@ fn role(name: &str) -> Option<Role> {
         "kai-domain" => Role::Domain,
         "kai-application" => Role::Application,
         "kai-testkit" => Role::Testkit,
-        "kai-ui" | "kai-ui-rune" => Role::Ui,
+        "kai-ui" => Role::Ui,
         "kai-desktop" => Role::CompositionRoot,
         n if n.starts_with("kai-adapter-") => Role::Adapter,
         _ => return None,

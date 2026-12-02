@@ -12,7 +12,7 @@
 3. [Target Rust Workspace Structure (Rune + Core)](#3-target-rust-workspace-structure)
 4. [Phase-by-Phase Roadmap](#4-phase-by-phase-roadmap)
    - [Phase 0 — Architecture & Repository Foundation](#phase-0--architecture--repository-foundation)
-   - [Phase 1 — Rune GPU Desktop Foundation & Design System](#phase-1--gpui-desktop-foundation--design-system)
+   - [Phase 1 — Rune GPU Desktop Foundation & Design System](#phase-1--rune-desktop-foundation--design-system)
    - [Phase 2 — Overview Dashboard & Global Navigation](#phase-2--overview-dashboard--global-navigation)
    - [Phase 3 — Container Management (Production-Ready)](#phase-3--container-management-production-ready)
    - [Phase 4 — Image Management & Registry Integration](#phase-4--image-management--registry-integration)
@@ -81,7 +81,7 @@ Kai leverages the local Rune UI framework (`rune/`) as its presentation foundati
 ```
 
 ### Clean Separation of Concerns
-1. **Kai Desktop (`apps/desktop`, `crates/kai-*`)**: The native application shell, domain models, orchestration use cases, and GPUI visual layer.
+1. **Kai Desktop (`apps/desktop`, `crates/kai-*`)**: The native application shell, domain models, orchestration use cases, and Rune visual layer.
 2. **Kiri Engine (`crates/kiri*`)**: The autonomous container engine, virtual machine supervisor, and storage/network driver daemon.
 3. **Pluggable Providers**: Kai communicates with Kiri or external engines strictly via outbound port abstractions.
 
@@ -89,12 +89,12 @@ Kai leverages the local Rune UI framework (`rune/`) as its presentation foundati
 
 ## 2. Hexagonal Architecture Invariants & Standards
 
-Every module and capability in Kai follows strict Hexagonal Architecture (Ports and Adapters). This ensures business logic, AI orchestration, and container policies remain pure Rust, independently testable with zero I/O or GPUI dependencies.
+Every module and capability in Kai follows strict Hexagonal Architecture (Ports and Adapters). This ensures business logic, AI orchestration, and container policies remain pure Rust, independently testable with zero I/O or Rune dependencies.
 
 ```
                        ┌─────────────────────────┐
                        │    Presentation Layer   │
-                       │   GPUI Views / Shell    │
+                       │   Rune Views / Shell    │
                        └────────────┬────────────┘
                                     │ Drives
                                     ▼
@@ -129,7 +129,7 @@ Every module and capability in Kai follows strict Hexagonal Architecture (Ports 
 ### Immutable Architectural Rules (Enforced by `tests/architecture.rs`)
 
 1. **Rule 1: Domain Purity**  
-   `kai-domain` depends **only on `std` and `serde`**. It must never import GPUI, Tokio, HTTP clients (reqwest/hyper), operating system frameworks, or container daemon internals.
+   `kai-domain` depends **only on `std` and `serde`**. It must never import Rune, Tokio, HTTP clients (reqwest/hyper), operating system frameworks, or container daemon internals.
 2. **Rule 2: Inward Dependency Flow**  
    - Presentation (`kai-ui`) depends on Application (`kai-application`).
    - Application (`kai-application`) depends only on Domain (`kai-domain`).
@@ -148,7 +148,7 @@ Every module and capability in Kai follows strict Hexagonal Architecture (Ports 
 
 ## 3. Target Rust Workspace Structure
 
-To isolate GPUI's large dependency graph from the root workspace, Kai uses a split workspace design:
+To isolate Rune's large dependency graph from the root workspace, Kai uses a split workspace design:
 
 ```
 kai/
@@ -170,11 +170,11 @@ kai/
 │   ├── kai-adapter-keychain/      # macOS Keychain secure credential adapter
 │   └── kai-adapter-sqlite/        # Local metadata & history persistence adapter
 │
-└── desktop/                       # Desktop UI Workspace (GPUI & Graphics)
+└── desktop/                       # Desktop UI Workspace (Rune & Graphics)
     ├── Cargo.toml                 # Desktop workspace root
     ├── Cargo.lock
     └── crates/
-        ├── kai-ui/                # GPUI views, design-system components, themes, layouts
+        ├── kai-ui/                # Rune views, design-system components, themes, layouts
         └── kai-desktop/           # Composition root, macOS application bundle & main binary
 ```
 
@@ -242,16 +242,16 @@ Run `cargo test --test architecture` in `crates/kai-testkit` to ensure no archit
 
 ---
 
-### Phase 1 — GPUI Desktop Foundation & Design System
+### Phase 1 — Rune Desktop Foundation & Design System
 **Milestone:** Native macOS Desktop Shell  
 **Status:** `[Completed]`
 
 #### 1. Objective & Scope
-Construct a high-performance, GPU-rendered native macOS window using GPUI. Deliver a cohesive design system, dark/light theme switching, window appearance listeners, responsive flexbox layout, and keyboard shortcuts.
+Construct a high-performance, GPU-rendered native macOS window using Rune. Deliver a cohesive design system, dark/light theme switching, window appearance listeners, responsive flexbox layout, and keyboard shortcuts.
 
 #### 2. Hexagonal Architecture Specification
 - **Domain (`kai-domain`)**:
-  - Color, Theme, and Layout configuration value objects (independent of GPUI types).
+  - Color, Theme, and Layout configuration value objects (independent of Rune types).
 - **Application (`kai-application`)**:
   - `ThemePreference` (`System`, `Light`, `Dark`).
   - Window state caching and layout persistence ports.
@@ -265,7 +265,7 @@ Construct a high-performance, GPU-rendered native macOS window using GPUI. Deliv
   - Logging to `~/Library/Logs/Kai/kai.log`.
 
 #### 3. Tasks Checklist
-- [x] Configure `gpui-ce 0.3.0` in `desktop/Cargo.toml`.
+- [x] Configure `gpui-ce 0.3.0` in `desktop/Cargo.toml`. *(Superseded: the desktop now runs on Rune; see `roadmap/rune-migration`.)*
 - [x] Build native window bootstrap in `kai-desktop` with safe post-launch window opening.
 - [x] Implement theme engine (`kai-ui/src/theme.rs`) supporting light, dark, and auto OS appearance.
 - [x] Implement sidebar navigation component (`NAV` definitions in `model.rs`).
@@ -280,19 +280,19 @@ Construct a high-performance, GPU-rendered native macOS window using GPUI. Deliv
   - [x] `card.rs` (Container card with header title and action slots)
   - [x] `notice.rs` (Notice banners for Done, Failed, Warning, Info)
   - [x] `split_panel.rs` (Horizontal and vertical split pane layouts)
-- [x] Add headless GPUI test suite (`desktop/crates/kai-ui/tests/shell.rs` and `desktop/crates/kai-ui/tests/components.rs`).
+- [x] Add headless UI test suite (now Rune's headless `Runtime`: `desktop/crates/kai-ui/tests/app.rs`).
 
 #### 4. Agent / Developer Implementation Prompt
 ```markdown
-### Goal: Implement Reusable GPUI Design System Components for Kai
+### Goal: Implement Reusable Rune Design System Components for Kai
 Work in `desktop/crates/kai-ui/src/components/`.
 Requirements:
-1. Use GPUI elements (`div()`, `px()`, `rgb()`, `Context`, `Window`).
+1. Use Rune elements (`el()`, `row()`, `col()`, `text()`) and `rune-kit` components.
 2. Adhere to `Theme` tokens in `kai-ui/src/theme.rs` for light/dark contrast:
    - `theme.bg`, `theme.surface`, `theme.border`, `theme.text`, `theme.accent`, `theme.danger`.
 3. Implement `Input` component with focus tracking, cursor drawing, and change callbacks.
 4. Implement `Modal` component with focus trapping and ESC key dismissal.
-5. Provide unit tests using `gpui::TestApp` verifying click actions and theme resolution.
+5. Provide headless tests using Rune's `App::headless_runtime` verifying click actions and theme resolution.
 ```
 
 #### 5. Definition of Done & Verification Criteria
@@ -345,7 +345,7 @@ Provide a comprehensive, high-density overview of the developer's entire environ
 - [x] Build Persistent Infrastructure Status Bar at the bottom of the window.
 - [x] Build `CommandPalette` component (`⌘K`) with auto-scrolling sliding window past Machines to Terminal/Logs/etc.
 - [x] Wire keyboard shortcuts (`⌘K`, `Escape`, `Enter`, `↑`, `↓`) and header search button.
-- [x] Unit and headless GPUI test coverage (`cargo test --manifest-path desktop/Cargo.toml`).
+- [x] Unit and headless Rune test coverage (`cargo test --manifest-path desktop/Cargo.toml`).
 
 #### 4. Agent / Developer Implementation Prompt
 ```markdown
@@ -467,7 +467,7 @@ Work across `crates/kai-domain`, `crates/kai-application`, `crates/kai-adapter-k
 #### 5. Definition of Done & Verification Criteria
 - Clicking a container row opens its comprehensive detail view.
 - Real container inspection data matches `docker inspect` output.
-- All actions execute asynchronously without freezing the GPUI render loop.
+- All actions execute asynchronously without freezing the Rune render loop.
 
 ---
 
@@ -622,7 +622,7 @@ Manage native microVMs and developer virtual machines directly within Kai using 
 2. Define `VirtualMachineRuntime` port.
 3. In `crates/kai-adapter-vmm`, wire communication with Kiri's internal VMM supervisor.
 4. In `desktop/crates/kai-ui/src/machines_view.rs`, render VM cards with Start/Stop/Pause controls.
-5. Guarantee all VMM operations execute on background threads and stream status back to GPUI.
+5. Guarantee all VMM operations execute on background threads and stream status back to Rune.
 ```
 
 #### 5. Definition of Done & Verification Criteria
@@ -636,7 +636,7 @@ Manage native microVMs and developer virtual machines directly within Kai using 
 **Status:** `[Planned]`
 
 #### 1. Objective & Scope
-Integrate a lightning-fast, native GPUI terminal emulator and multi-container log explorer into Kai. Support interactive container exec (`kiri exec -it`), host shell sessions, PTY allocation, split panes, ANSI color parsing, regex log filtering, and log export.
+Integrate a lightning-fast, native Rune terminal emulator and multi-container log explorer into Kai. Support interactive container exec (`kiri exec -it`), host shell sessions, PTY allocation, split panes, ANSI color parsing, regex log filtering, and log export.
 
 #### 2. Hexagonal Architecture Specification
 - **Domain (`kai-domain`)**:
@@ -651,7 +651,7 @@ Integrate a lightning-fast, native GPUI terminal emulator and multi-container lo
   - Portable PTY adapter using Unix `openpty` / `forkpty`.
   - Streaming multiplexed container log adapter over Docker engine socket (`stdout` stream vs `stderr` stream).
 - **Presentation (`kai-ui`)**:
-  - `TerminalView`: GPUI-rendered text grid using monospace font atlas, cursor blinking, selection support.
+  - `TerminalView`: Rune-rendered text grid using monospace font atlas, cursor blinking, selection support.
   - `LogsView`: Virtualized high-speed log list, search input, auto-scroll toggle, severity filter tags, timestamp toggle.
 
 #### 3. Tasks Checklist
@@ -659,7 +659,7 @@ Integrate a lightning-fast, native GPUI terminal emulator and multi-container lo
 - [ ] Define `PtyProviderPort` and `LogStreamPort` in `kai-domain::ports`.
 - [ ] Implement PTY management service in `kai-application`.
 - [ ] Implement interactive container exec streaming in `kai-adapter-kiri`.
-- [ ] Build GPUI `TerminalView` component with ANSI escape code parser (`vte` crate).
+- [ ] Build Rune `TerminalView` component with ANSI escape code parser (`vte` crate).
 - [ ] Build virtualized `LogsView` capable of rendering 100,000+ log lines without lag.
 - [ ] Add search, regex filtering, and timestamp formatting to `LogsView`.
 - [ ] Add "Open Terminal" button directly on container rows.
@@ -674,9 +674,9 @@ Integrate a lightning-fast, native GPUI terminal emulator and multi-container lo
 2. Application:
    - Implement `TerminalService` managing active PTY instances and input/output channels.
 3. UI:
-   - In `kai-ui/src/terminal.rs`, build GPUI terminal view using `vte` parser for ANSI styling.
+   - In `kai-ui/src/terminal.rs`, build Rune terminal view using `vte` parser for ANSI styling.
    - In `kai-ui/src/logs.rs`, implement virtual scrolling for log streaming with auto-scroll lock.
-4. Verify tests pass and ensure no blocking I/O occurs on the GPUI UI thread.
+4. Verify tests pass and ensure no blocking I/O occurs on the Rune UI thread.
 ```
 
 #### 5. Definition of Done & Verification Criteria
@@ -720,7 +720,7 @@ Transform Kai into a native AI agent workstation. Manage LLM providers (Anthropi
 - [ ] Create `crates/kai-adapter-llm` with Anthropic and OpenAI streaming adapters.
 - [ ] Create `crates/kai-adapter-sqlite` for conversation and session storage.
 - [ ] Build `AgentsView` and `AgentChatView` in `kai-ui`.
-- [ ] Implement live streaming Markdown renderer in GPUI.
+- [ ] Implement live streaming Markdown renderer in Rune.
 - [ ] Render interactive tool call visualization cards in the conversation stream.
 - [ ] Add unit tests with `FakeLlmProvider` verifying the agent conversation state machine.
 
@@ -875,7 +875,7 @@ Grafana-style observability built directly into Kai. Collect, visualize, and cor
   - OTLP receiver (gRPC / HTTP) for spans and metrics.
   - In-memory circular buffer timeseries database for fast desktop query response.
 - **Presentation (`kai-ui`)**:
-  - `MetricsView`: Time-series line charts, sparklines, CPU/Memory gauges using GPUI vector drawing.
+  - `MetricsView`: Time-series line charts, sparklines, CPU/Memory gauges using Rune vector drawing.
   - `TracesView`: Waterfall span breakdown, latency distribution, trace-to-log correlation drill-down.
 
 #### 3. Tasks Checklist
@@ -883,7 +883,7 @@ Grafana-style observability built directly into Kai. Collect, visualize, and cor
 - [ ] Define `MetricsCollectorPort` and `TraceIngestionPort` in `kai-domain::ports`.
 - [ ] Create `crates/kai-adapter-otel` with lightweight OTLP ingestion.
 - [ ] Implement fast in-memory timeseries ring buffer.
-- [ ] Build GPUI chart primitives in `kai-ui` (line charts, bar charts, gauges).
+- [ ] Build Rune chart primitives in `kai-ui` (line charts, bar charts, gauges).
 - [ ] Build `MetricsView` with container resource historical trends.
 - [ ] Build `TracesView` with expandable waterfall tree of spans.
 - [ ] Add unit tests for timeseries querying and downsampling.
@@ -1023,7 +1023,7 @@ Provide a secure extension system enabling third-party developers to extend Kai 
 - **Application (`kai-application`)**:
   - Use cases: `InstallExtension`, `UninstallExtension`, `EnableExtension`, `ListInstalledExtensions`.
 - **Adapters (`crates/kai-extensions`)**:
-  - Out-of-process WebAssembly (Wasmtime) or IPC JSON-RPC plugin runner preventing crashes in the main GPUI process.
+  - Out-of-process WebAssembly (Wasmtime) or IPC JSON-RPC plugin runner preventing crashes in the main Rune process.
 - **Presentation (`kai-ui`)**:
   - `ExtensionsView`: Marketplace search, installed extensions list, configuration editor, update alerts.
 
@@ -1048,7 +1048,7 @@ Provide a secure extension system enabling third-party developers to extend Kai 
 
 #### 5. Definition of Done & Verification Criteria
 - Extensions can be loaded and executed in an isolated sandbox.
-- An extension failure is gracefully handled without destabilizing the GPUI application.
+- An extension failure is gracefully handled without destabilizing the Rune application.
 
 ---
 
@@ -1083,7 +1083,7 @@ A centralized settings hub: general appearance, container engine connection pref
 - [ ] Define `SettingsStorePort` in `kai-domain::ports`.
 - [ ] Implement settings use cases in `kai-application/src/settings.rs`.
 - [ ] Build `SettingsView` in `kai-ui` with tabbed category layout.
-- [ ] Connect Theme selection in Settings directly to live GPUI window repainting.
+- [ ] Connect Theme selection in Settings directly to live Rune window repainting.
 - [ ] Implement "Export Diagnostics Bundle" creating a sanitized zip of `kai.log` and engine status.
 - [ ] Add unit tests verifying schema migration for user settings.
 
@@ -1123,7 +1123,7 @@ Prepare Kai Desktop for global production release: CPU and memory profiling, GPU
   - Update available notification banner and release notes modal.
 
 #### 3. Tasks Checklist
-- [ ] Profile memory usage and eliminate any GPUI view leaks.
+- [ ] Profile memory usage and eliminate any Rune view leaks.
 - [ ] Ensure startup time to first window paint is under 500ms.
 - [ ] Configure Apple Developer certificate signing in CI (`.github/workflows/kai-macos.yml`).
 - [ ] Configure Apple Notarization (`xcrun notarytool`) and stapling.
@@ -1156,7 +1156,7 @@ To maintain software excellence across all phases, no phase is considered comple
 2. **Ports Defined**: Inbound and outbound traits declared in `kai-domain::ports`.
 3. **Application Use Case**: Implemented in `kai-application` with comprehensive test coverage.
 4. **Adapter Implemented**: Infrastructure integration implemented in `kai-adapter-*` without leaking into domain.
-5. **UI Implemented**: Native GPUI view implemented in `kai-ui` handling all 4 states:
+5. **UI Implemented**: Native Rune view implemented in `kai-ui` handling all 4 states:
    - **Loading State** (Progress indicator / skeleton)
    - **Empty State** (Clear instructional callout)
    - **Active State** (Fluid, responsive data presentation)

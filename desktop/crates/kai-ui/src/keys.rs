@@ -27,6 +27,14 @@ pub fn on_key(s: &mut Kai, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.open_create(None);
         return true;
     }
+    if chord("mod+k") {
+        s.toggle_palette();
+        return true;
+    }
+    if chord("mod+shift+a") {
+        s.toggle_stopped();
+        return true;
+    }
     if chord("mod+r") {
         s.refresh();
         return true;
