@@ -441,3 +441,169 @@ fn removing_the_inspected_container_closes_the_inspector() {
     click(&mut rt, "old-confirm");
     assert!(!rt.state.inspector.is_open());
 }
+
+// ── Images, volumes, networks ─────────────────────────────────────────
+
+#[test]
+fn removing_an_image_asks_first_then_removes_it() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '4');
+    click(&mut rt, "image-0-remove");
+    assert!(
+        h.runtime.has_image("nginx:latest"),
+        "nothing removed on the first click"
+    );
+    click(&mut rt, "image-0-remove-confirm");
+    assert!(!h.runtime.has_image("nginx:latest"));
+    assert!(
+        rt.state
+            .notices
+            .iter()
+            .any(|n| n.text == "Removed nginx:latest"),
+        "{:?}",
+        rt.state.notices
+    );
+}
+
+#[test]
+fn run_on_an_image_opens_create_with_it_filled_in() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '4');
+    click(&mut rt, "image-1-run");
+    assert_eq!(rt.state.section, Section::Containers);
+    assert!(rt.state.create.is_open());
+    assert_eq!(rt.state.create_form.image.text, "redis:alpine");
+}
+
+#[test]
+fn escape_cancels_a_pending_removal() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '4');
+    click(&mut rt, "image-0-remove");
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.pending, None);
+    assert!(has(&rt, "image-0-remove") && !has(&rt, "image-0-remove-confirm"));
+}
+
+#[test]
+fn an_unused_volume_is_removed_after_confirming_and_a_used_one_cannot_be() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '5');
+    // In use first: pg-data (used by web), then old-cache.
+    click(&mut rt, "volume-0-remove");
+    assert_eq!(rt.state.pending, None, "a used volume's Remove is off");
+    click(&mut rt, "volume-1-remove");
+    click(&mut rt, "volume-1-remove-confirm");
+    assert!(!h.volumes.exists("old-cache") && h.volumes.exists("pg-data"));
+}
+
+#[test]
+fn prune_says_what_it_frees_and_asks_first() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '5');
+    assert!(
+        text_of(&rt, "volumes-prune")
+            .is_some_and(|t| t.contains("Prune 1 unused") && t.contains("2.0 KB")),
+        "{:?}",
+        text_of(&rt, "volumes-prune")
+    );
+    click(&mut rt, "volumes-prune");
+    assert!(h.volumes.exists("old-cache"));
+    click(&mut rt, "volumes-prune-confirm");
+    assert!(!h.volumes.exists("old-cache") && h.volumes.exists("pg-data"));
+}
+
+#[test]
+fn a_volume_is_created_by_typing_in_its_dialog() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '5');
+    click(&mut rt, "new-volume");
+    type_text(&mut rt, "volume-name", "cache-data");
+    click(&mut rt, "infra-submit");
+    assert!(h.volumes.exists("cache-data"));
+    assert_eq!(rt.state.dialog, kai_ui_rune::infra::InfraDialog::Closed);
+}
+
+#[test]
+fn a_network_is_created_with_a_subnet_and_shown_as_a_card() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '6');
+    click(&mut rt, "new-network");
+    type_text(&mut rt, "network-name", "app");
+    type_text(&mut rt, "network-subnet", "10.30.0.0/24");
+    type_text(&mut rt, "network-gateway", "10.30.0.1");
+    click(&mut rt, "infra-submit");
+    assert!(h.networks.exists("app"));
+    assert!(
+        rt.state
+            .networks
+            .iter()
+            .any(|n| n.name == "app" && n.subnet.is_some_and(|s| s.to_string() == "10.30.0.0/24"))
+    );
+}
+
+#[test]
+fn an_invalid_network_keeps_its_dialog_open_with_the_reason() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '6');
+    click(&mut rt, "new-network");
+    type_text(&mut rt, "network-name", "app");
+    type_text(&mut rt, "network-subnet", "10.30.0.5/24");
+    click(&mut rt, "infra-submit");
+    assert!(text_of(&rt, "infra-error").is_some_and(|t| t.contains("host bits")));
+    assert!(!h.networks.exists("app"));
+}
+
+#[test]
+fn the_bridge_is_drawn_and_containers_connect_and_disconnect() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '6');
+    // bridge has web on it: its topology is a rune-mermaid diagram.
+    let bridge = rt
+        .state
+        .networks
+        .iter()
+        .position(|n| n.name == "bridge")
+        .unwrap();
+    assert!(has(&rt, &format!("network-{bridge}-topology")));
+    click(&mut rt, &format!("network-{bridge}-connect"));
+    click(&mut rt, "connect-0");
+    assert!(h.networks.member("bridge", "old"), "old joined the bridge");
+    let bridge = rt
+        .state
+        .networks
+        .iter()
+        .position(|n| n.name == "bridge")
+        .unwrap();
+    click(&mut rt, &format!("network-{bridge}-member-0-disconnect"));
+    assert!(!h.networks.member("bridge", "web"));
+}
+
+#[test]
+fn host_and_none_offer_no_connect() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '6');
+    let host = rt
+        .state
+        .networks
+        .iter()
+        .position(|n| n.name == "host")
+        .unwrap();
+    assert!(
+        has(&rt, &format!("network-{host}-name")) && !has(&rt, &format!("network-{host}-connect"))
+    );
+}

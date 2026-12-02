@@ -10,7 +10,7 @@ publish.workspace = true
 kai-domain.workspace = true
 kai-application.workspace = true
 rune.workspace = true
-rune-kit.workspace = true
+rune-kit = { workspace = true, features = ["mermaid"] }
 
 [dev-dependencies]
 kai-testkit.workspace = true

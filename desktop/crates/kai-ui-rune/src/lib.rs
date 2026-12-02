@@ -12,14 +12,19 @@ mod app;
 mod containers;
 pub mod create;
 mod create_view;
+mod images;
+pub mod infra;
+mod infra_dialogs;
 pub mod inspector;
 mod jobs;
 mod keys;
 pub mod model;
+mod networks;
 mod overview;
 mod shell;
 mod sync;
 mod theme;
+mod volumes;
 
 pub use app::{Kai, NOTICE_SECONDS, Notice, Options, Services};
 pub use shell::nav_key;
@@ -40,6 +45,9 @@ pub fn app(services: Services, options: Options) -> App<Kai> {
     spec.scenes = &[
         ("overview", |_| {}),
         ("containers", |s| s.show(model::Section::Containers)),
+        ("images", |s| s.show(model::Section::Images)),
+        ("volumes", |s| s.show(model::Section::Volumes)),
+        ("networks", |s| s.show(model::Section::Networks)),
         ("create", |s| {
             s.show(model::Section::Containers);
             s.open_create(None);

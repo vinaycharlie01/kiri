@@ -20,6 +20,7 @@ use rune::{Tx, Waker};
 use rune_kit::{PaneState, TableState};
 
 use crate::create::{self, Create, CreateEffect, CreateEvent, CreateForm};
+use crate::infra::{InfraDialog, InfraForms, Pending};
 use crate::inspector::{Inspector, Tab};
 use crate::jobs::{Apply, Jobs};
 use crate::model::{Section, done_notice};
@@ -100,6 +101,8 @@ pub struct Kai {
     /// The containers the table shows: all, or the active ones.
     pub rows: Vec<Container>,
     pub table: TableState,
+    pub images_table: TableState,
+    pub volumes_table: TableState,
     /// The latest events, newest first.
     pub activity: Vec<DomainEvent>,
     /// Containers with an action under way: their rows offer nothing.
@@ -113,6 +116,12 @@ pub struct Kai {
     /// The selected container's details, in the pane beside the table.
     pub inspector: Inspector,
     pub inspector_pane: PaneState,
+    /// An image, volume or network action awaiting its second click.
+    pub pending: Option<Pending>,
+    pub dialog: InfraDialog,
+    pub forms: InfraForms,
+    /// Image, volume and network jobs out.
+    pub(crate) infra_running: u32,
     pub notices: Vec<Notice>,
     next_notice: u64,
     seq: Seq,
@@ -146,6 +155,8 @@ impl Kai {
             rows: Vec::new(),
             activity: Vec::new(),
             table: TableState::new().key("containers"),
+            images_table: TableState::new().key("images"),
+            volumes_table: TableState::new().key("volumes"),
             busy: HashSet::new(),
             confirm: None,
             starting_engine: false,
@@ -153,6 +164,10 @@ impl Kai {
             create: Create::default(),
             inspector: Inspector::default(),
             inspector_pane: PaneState::new(360.0).range(300.0, 520.0).collapsed(),
+            pending: None,
+            dialog: InfraDialog::default(),
+            forms: InfraForms::default(),
+            infra_running: 0,
             notices: Vec::new(),
             next_notice: 0,
             seq: Seq::default(),
@@ -204,6 +219,7 @@ impl Kai {
         if self.section != section {
             self.section = section;
             self.confirm = None;
+            self.pending = None;
         }
     }
 
@@ -279,6 +295,17 @@ impl Kai {
                     && !k.list.containers.iter().any(|c| &c.id == id)
                 {
                     k.close_inspector();
+                }
+                // A volume or network gone since Confirm was shown takes it along.
+                let gone = match &k.pending {
+                    Some(Pending::RemoveVolume(n)) => {
+                        !k.volumes.volumes.iter().any(|v| &v.name == n)
+                    }
+                    Some(Pending::RemoveNetwork(id)) => !k.networks.iter().any(|n| &n.id == id),
+                    _ => false,
+                };
+                if gone {
+                    k.pending = None;
                 }
                 // A row gone since Confirm was shown takes its confirmation with it.
                 if let Some((id, _)) = &k.confirm

@@ -31,8 +31,9 @@ pub fn on_key(s: &mut Kai, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.refresh();
         return true;
     }
-    if matches!(ev.key, Key::Escape) && s.confirm.is_some() {
+    if matches!(ev.key, Key::Escape) && (s.confirm.is_some() || s.pending.is_some()) {
         s.cancel_confirm();
+        s.cancel_pending();
         return true;
     }
     false

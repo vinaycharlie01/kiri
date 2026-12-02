@@ -21,8 +21,8 @@ pub fn view(s: &Kai, k: &Kit, _layer: &mut Vec<El>) -> El {
         .center_y()
         .child(
             text(format!(
-                "{} containers · {} running",
-                s.list.containers.len(),
+                "{} · {} running",
+                crate::shell::count_of(s.list.containers.len(), "container"),
                 s.list.running
             ))
             .font(k.ty.small)

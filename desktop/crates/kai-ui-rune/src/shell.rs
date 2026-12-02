@@ -11,7 +11,9 @@ use rune_kit::{
 
 use crate::app::Kai;
 use crate::model::{NAV, NavItem, Section};
-use crate::{containers, create_view, inspector, overview};
+use crate::{
+    containers, create_view, images, infra_dialogs, inspector, networks, overview, volumes,
+};
 
 /// `AppSpec::view`.
 pub fn view(s: &Kai, cx: &mut Cx<Kai>) -> El {
@@ -36,6 +38,7 @@ pub fn view(s: &Kai, cx: &mut Cx<Kai>) -> El {
     }
     let shell = split.build(k);
     create_view::build(s, k, &mut layer);
+    infra_dialogs::build(s, k, &mut layer);
     if !s.notices.is_empty() {
         layer.push(notices(s, k));
     }
@@ -46,6 +49,9 @@ fn screen(s: &Kai, k: &Kit, layer: &mut Vec<El>) -> El {
     match s.section {
         Section::Overview => overview::view(s, k),
         Section::Containers => containers::view(s, k, layer),
+        Section::Images => images::view(s, k),
+        Section::Volumes => volumes::view(s, k),
+        Section::Networks => networks::view(s, k),
         other => moving(other, k),
     }
 }
@@ -176,6 +182,15 @@ fn notices(s: &Kai, k: &Kit) -> El {
         region = region.toast(toast.build(k));
     }
     region.build(k)
+}
+
+/// "1 volume", "2 volumes".
+pub(crate) fn count_of(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
 }
 
 /// A heading for a block of a screen.

@@ -1,6 +1,6 @@
 # Rune Migration — Kai's desktop moves from GPUI to Rune
 
-**Status:** `[IN PROGRESS]` — R1 and R2 done, R3 and R4 planned
+**Status:** `[IN PROGRESS]` — R1, R2 and R3 done, R4 planned
 **Rune revision:** `f82a87d29a229fb16dfc5796f72f375bf372e442` (pinned in `desktop/Cargo.toml`)
 
 ---
@@ -54,10 +54,12 @@ build stays the shipped app until R4 switches over.
   - [x] Container inspector in the `SplitView` inspector pane: Overview (with exit diagnostics), Env, Ports, Mounts and raw JSON tabs (`SegmentedControl` as tabs). Clicking the row again closes it; a removed container closes it.
   - [x] Create Container dialog (`Dialog`, `Field`, `TextInput`, `TextArea`, `Switch`): presets, validation that says what is wrong, ⌘N. The flow is a `rune::machine` (editing → checking ports → conflict → creating); a taken port shows its process and PID and offers the next free port.
   - Not ported: the GPUI dialog's "edit" mode, which stopped and removed the running container and created a new one without asking. Re-creating a container will come back with an explicit confirmation.
-- [ ] **R3 — Images, Volumes, Networks**
-  - [ ] Images table with Run (opens Create prefilled) and confirmed Remove; Pull.
-  - [ ] Volumes with sizes and users, create dialog, confirmed remove and prune preview.
-  - [ ] Networks with a `rune-mermaid` topology, create dialog with subnet and gateway, connect and disconnect.
+- [x] **R3 — Images, Volumes, Networks**
+  - [x] Images table with Run (opens Create prefilled; off for untagged images) and Remove, confirmed in place and refused while a container uses the image.
+  - [x] Volumes table with size, users and an Unused badge; New volume dialog; Remove (off while used) and Prune unused, both confirmed. The prune button names how many volumes go and, when the engine measured them, how much space frees.
+  - [x] Networks as cards: a `rune-mermaid` flowchart of the bridge and its containers (`rune-kit`'s `mermaid` feature, themed from the kit), member chips with address and Disconnect, Connect dialog, New network dialog (subnet, gateway, internal) checked before sending, Remove (user networks without containers).
+  - [x] One in-place Confirm / Cancel for every destructive infrastructure action; Escape cancels; switching sections drops it.
+  - Not ported: Pull as a separate action. There is no pull use case yet; creating a container pulls its image.
 - [ ] **R4 — Settings, palette, switch-over**
   - [ ] Settings screen; theme switch with `Tx::color_motion`.
   - [ ] Command palette (⌘K) on `rune-kit`'s `Combobox`/`PopupList` with `rune::Latest` for search.
