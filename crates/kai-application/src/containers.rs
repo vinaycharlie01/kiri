@@ -69,10 +69,10 @@ pub struct RemoveImageRequest {
 
 /// The container use cases, over injected ports.
 pub struct ContainerService {
-    runtime: Arc<dyn ContainerRuntime>,
+    pub(crate) runtime: Arc<dyn ContainerRuntime>,
     events: Arc<dyn EngineEventSource>,
-    publisher: Arc<dyn EventPublisher>,
-    clock: Arc<dyn Clock>,
+    pub(crate) publisher: Arc<dyn EventPublisher>,
+    pub(crate) clock: Arc<dyn Clock>,
 }
 
 impl std::fmt::Debug for ContainerService {

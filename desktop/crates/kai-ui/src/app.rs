@@ -117,6 +117,10 @@ pub struct Kai {
     /// The selected container's details, in the pane beside the table.
     pub inspector: Inspector,
     pub inspector_pane: PaneState,
+    /// The container logs shown (Logs screen or the inspector's Logs tab).
+    pub logs: crate::logs::LogView,
+    /// The inspector's Edit tab.
+    pub edit: crate::edit::EditForm,
     /// An image, volume or network action awaiting its second click.
     pub pending: Option<Pending>,
     pub dialog: InfraDialog,
@@ -166,7 +170,9 @@ impl Kai {
             create_form: CreateForm::default(),
             create: Create::default(),
             inspector: Inspector::default(),
-            inspector_pane: PaneState::new(360.0).range(300.0, 520.0).collapsed(),
+            inspector_pane: PaneState::new(480.0).range(380.0, 680.0).collapsed(),
+            logs: crate::logs::LogView::default(),
+            edit: crate::edit::EditForm::default(),
             pending: None,
             dialog: InfraDialog::default(),
             forms: InfraForms::default(),
@@ -199,6 +205,7 @@ impl Kai {
         }
         let effects = self.step_sync(SyncEvent::Tick { now });
         self.carry(effects, tx);
+        self.tick_logs(now, tx);
         changed |= self.age_notices(now, tx);
         changed
     }
@@ -500,6 +507,18 @@ impl Kai {
             self.close_inspector();
             return;
         }
+        self.load_inspector(id, Tab::default());
+    }
+
+    /// Reads the inspected container again (after an edit), on the same tab.
+    pub fn reinspect(&mut self) {
+        if let Inspector::Open { details, tab } = &self.inspector {
+            let (id, tab) = (details.id.clone(), *tab);
+            self.load_inspector(id, tab);
+        }
+    }
+
+    fn load_inspector(&mut self, id: ContainerId, tab: Tab) {
         let attempt = self.seq.next();
         self.inspector = Inspector::Loading {
             id: id.clone(),
@@ -511,14 +530,23 @@ impl Kai {
             let result = containers.inspect_container(&id);
             Box::new(move |k: &mut Kai, _: &mut Tx| {
                 // Only the answer for what is still being loaded counts.
-                if k.inspector != (Inspector::Loading { id, attempt }) {
+                if k.inspector
+                    != (Inspector::Loading {
+                        id: id.clone(),
+                        attempt,
+                    })
+                {
                     return;
                 }
                 match result {
                     Ok(details) => {
+                        k.edit = crate::edit::EditForm::of(&details);
                         k.inspector = Inspector::Open {
                             details: Box::new(details),
-                            tab: Tab::default(),
+                            tab,
+                        };
+                        if tab == Tab::Logs {
+                            k.show_logs(id);
                         }
                     }
                     Err(e) => {
@@ -531,8 +559,12 @@ impl Kai {
     }
 
     pub fn inspect_tab(&mut self, tab: Tab) {
-        if let Inspector::Open { tab: t, .. } = &mut self.inspector {
+        if let Inspector::Open { tab: t, details } = &mut self.inspector {
             *t = tab;
+            let id = details.id.clone();
+            if tab == Tab::Logs {
+                self.show_logs(id);
+            }
         }
     }
 

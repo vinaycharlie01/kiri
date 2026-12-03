@@ -17,6 +17,8 @@
 mod http;
 #[cfg(unix)]
 mod launcher;
+#[cfg(unix)]
+mod logs;
 mod mapping;
 mod resources;
 
@@ -39,6 +41,7 @@ mod unix {
     use serde_json::{Value, json};
 
     use crate::http::{self, Response};
+    use crate::logs;
     use crate::mapping;
     use crate::resources;
 
@@ -288,6 +291,53 @@ mod unix {
         fn remove_image(&self, image: &ImageRef) -> Result<(), RuntimeError> {
             // ImageRef's characters need no escaping in a path. Never `force`.
             Self::ok(self.call("DELETE", &format!("/images/{image}"))?).map(|_| ())
+        }
+
+        fn logs(
+            &self,
+            id: &ContainerId,
+            query: kai_domain::LogQuery,
+        ) -> Result<Vec<kai_domain::LogLine>, RuntimeError> {
+            // ContainerId's characters need no escaping in a path.
+            let path = format!(
+                "/containers/{id}/logs?stdout=1&stderr=1&tail={}&timestamps={}",
+                query.tail,
+                u8::from(query.timestamps)
+            );
+            let r = Self::ok(self.call("GET", &path)?)?;
+            let multiplexed = !r.content_type.contains("raw-stream");
+            Ok(logs::lines(&r.body, multiplexed, query.timestamps))
+        }
+
+        fn rename(&self, id: &ContainerId, name: &str) -> Result<(), RuntimeError> {
+            // The application checked `name` against the container-name rule:
+            // nothing in it needs escaping in a query.
+            Self::ok(self.call("POST", &format!("/containers/{id}/rename?name={name}"))?)
+                .map(|_| ())
+        }
+
+        fn update(
+            &self,
+            id: &ContainerId,
+            update: &kai_domain::ContainerUpdate,
+        ) -> Result<(), RuntimeError> {
+            let body = resources::update_body(update);
+            Self::ok(self.call_json("POST", &format!("/containers/{id}/update"), &body)?)
+                .map(|_| ())
+        }
+
+        fn tag_image(
+            &self,
+            image: &ImageRef,
+            repository: &str,
+            tag: &str,
+        ) -> Result<(), RuntimeError> {
+            // Both parts come from a checked ImageRef: path- and query-safe.
+            Self::ok(self.call(
+                "POST",
+                &format!("/images/{image}/tag?repo={repository}&tag={tag}"),
+            )?)
+            .map(|_| ())
         }
     }
 
@@ -686,6 +736,85 @@ mod unix {
         }
 
         const NO_CONTENT: &str = "HTTP/1.1 204 No Content\r\n\r\n";
+
+        #[test]
+        fn edits_send_what_the_engine_expects() {
+            let s = Scripted::new(vec![
+                NO_CONTENT.into(),
+                json("200 OK", r#"{"Warnings":[]}"#),
+                json("201 Created", ""),
+            ]);
+            let e = s.engine();
+            let web = ContainerId::new("web").unwrap();
+            e.rename(&web, "frontend").unwrap();
+            let update = kai_domain::ContainerUpdate {
+                restart: kai_domain::RestartPolicy::OnFailure { max_retries: 3 },
+                limits: kai_domain::ResourceLimits {
+                    memory_bytes: Some(512 << 20),
+                    nano_cpus: None,
+                },
+            };
+            e.update(&web, &update).unwrap();
+            e.tag_image(&ImageRef::new("nginx:latest").unwrap(), "my/web", "v2")
+                .unwrap();
+            let bodies: Vec<String> = s
+                .heads
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, b)| b.clone())
+                .collect();
+            assert_eq!(
+                s.requests(),
+                [
+                    "POST /containers/web/rename?name=frontend HTTP/1.1",
+                    "POST /containers/web/update HTTP/1.1",
+                    "POST /images/nginx:latest/tag?repo=my/web&tag=v2 HTTP/1.1"
+                ]
+            );
+            let body: Value = serde_json::from_str(&bodies[1]).unwrap();
+            assert_eq!(body["RestartPolicy"]["Name"], "on-failure");
+            assert_eq!(body["RestartPolicy"]["MaximumRetryCount"], 3);
+            assert_eq!(body["Memory"], 512 << 20);
+            assert!(
+                body.get("NanoCpus").is_none(),
+                "a limit not given stays as it is"
+            );
+        }
+
+        #[test]
+        fn logs_are_read_from_the_multiplexed_stream() {
+            // Header: stream, three zero bytes, big-endian length (short texts: one byte).
+            let frame = |stream: char, text: &str| {
+                format!("{stream}\0\0\0\0\0\0{}{text}", text.len() as u8 as char)
+            };
+            let body = format!(
+                "{}{}",
+                frame('\u{1}', "2026-12-03T10:00:00.000000001Z up\n"),
+                frame('\u{2}', "2026-12-03T10:00:01.000000001Z error: db\n")
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+                body.len()
+            );
+            let s = Scripted::new(vec![resp]);
+            let lines = s
+                .engine()
+                .logs(
+                    &ContainerId::new("web").unwrap(),
+                    kai_domain::LogQuery::last(100),
+                )
+                .unwrap();
+            assert_eq!(
+                lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+                ["up", "error: db"]
+            );
+            assert_eq!(lines[1].stream, kai_domain::LogStream::Stderr);
+            assert_eq!(
+                s.requests(),
+                ["GET /containers/web/logs?stdout=1&stderr=1&tail=100&timestamps=1 HTTP/1.1"]
+            );
+        }
 
         #[test]
         fn reads_are_background_requests_and_writes_are_not() {

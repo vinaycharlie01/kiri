@@ -11,7 +11,7 @@ use rune::{Align, El, col, row, text};
 use rune_kit::{Button, Cell, Kit, Table, TableColumn};
 
 use crate::app::Kai;
-use crate::infra::Pending;
+use crate::infra::{InfraDialog, Pending};
 use crate::infra_dialogs::guarded;
 use crate::shell::count_of;
 
@@ -71,7 +71,7 @@ fn table(s: &Kai, k: &Kit) -> El {
     )
     .column(
         TableColumn::new("actions", "")
-            .width(240.0)
+            .width(320.0)
             .align(Align::End)
             .resizable(false),
     )
@@ -113,14 +113,29 @@ fn actions(s: &Kai, i: usize, k: &Kit) -> El {
             .key(format!("image-{i}-run")),
     );
     match ImageRef::new(target) {
-        Ok(r) => bar.child(guarded(
-            s,
-            k,
-            &format!("image-{i}-remove"),
-            "Remove",
-            Pending::RemoveImage(r),
-            s.is_connected(),
-        )),
+        Ok(r) => bar
+            .child({
+                // An untagged image gets its first name this way.
+                let image = r.clone();
+                Button::new(if dangling { "Name" } else { "Tag" })
+                    .disabled(!s.is_connected())
+                    .on_press(move |s: &mut Kai| {
+                        s.open_infra(InfraDialog::Tag {
+                            image: image.clone(),
+                            error: None,
+                        })
+                    })
+                    .build(k)
+                    .key(format!("image-{i}-tag"))
+            })
+            .child(guarded(
+                s,
+                k,
+                &format!("image-{i}-remove"),
+                "Remove",
+                Pending::RemoveImage(r),
+                s.is_connected(),
+            )),
         Err(_) => bar,
     }
 }

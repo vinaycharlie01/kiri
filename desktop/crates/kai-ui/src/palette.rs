@@ -34,6 +34,7 @@ fn section(id: &str) -> Option<Section> {
         "nav:images" => Section::Images,
         "nav:volumes" => Section::Volumes,
         "nav:networks" => Section::Networks,
+        "nav:logs" => Section::Logs,
         "nav:settings" => Section::Settings,
         _ => return None,
     })

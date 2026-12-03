@@ -25,6 +25,8 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
+    /// The `Content-Type` header, lowercased; empty when absent.
+    pub content_type: String,
 }
 
 impl Response {
@@ -54,8 +56,8 @@ fn read_line(r: &mut impl BufRead, line: &mut String) -> io::Result<usize> {
     Ok(n)
 }
 
-/// Status, Content-Length and whether the body is chunked.
-fn head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>, bool)> {
+/// Status, Content-Length, whether the body is chunked, and its type.
+fn head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>, bool, String)> {
     let mut line = String::new();
     read_line(r, &mut line)?;
     let status = line
@@ -63,7 +65,7 @@ fn head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>, bool)> {
         .nth(1)
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| bad("bad status line"))?;
-    let (mut len, mut chunked) = (None, false);
+    let (mut len, mut chunked, mut content_type) = (None, false, String::new());
     loop {
         if read_line(r, &mut line)? == 0 {
             break;
@@ -77,10 +79,12 @@ fn head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>, bool)> {
                 len = Some(v.trim().parse().map_err(|_| bad("bad content-length"))?);
             } else if k.eq_ignore_ascii_case("transfer-encoding") {
                 chunked = v.trim().eq_ignore_ascii_case("chunked");
+            } else if k.eq_ignore_ascii_case("content-type") {
+                content_type = v.trim().to_ascii_lowercase();
             }
         }
     }
-    Ok((status, len, chunked))
+    Ok((status, len, chunked, content_type))
 }
 
 /// One chunk of a chunked body; `None` at the end.
@@ -160,11 +164,15 @@ fn send(
         )?,
     }
     let mut r = BufReader::new(s);
-    let (status, len, chunked) = head(&mut r)?;
+    let (status, len, chunked, content_type) = head(&mut r)?;
     let mut body = Vec::new();
     // 204 and 304 never have a body, and the server may keep the connection.
     if status == 204 || status == 304 || method == "HEAD" {
-        return Ok(Response { status, body });
+        return Ok(Response {
+            status,
+            body,
+            content_type,
+        });
     }
     if chunked {
         while let Some(c) = chunk(&mut r)? {
@@ -185,7 +193,11 @@ fn send(
             return Err(bad("response too large"));
         }
     }
-    Ok(Response { status, body })
+    Ok(Response {
+        status,
+        body,
+        content_type,
+    })
 }
 
 /// A GET whose chunked answer is newline-delimited JSON arriving over time
@@ -202,7 +214,7 @@ pub fn stream_lines(
         "GET {path} HTTP/1.1\r\nHost: kiri\r\nConnection: close\r\nX-Kiri-Background: 1\r\n\r\n"
     )?;
     let mut r = BufReader::new(s);
-    let (status, len, chunked) = head(&mut r)?;
+    let (status, len, chunked, content_type) = head(&mut r)?;
     if status != 200 {
         let mut body = Vec::new();
         match len {
@@ -212,7 +224,11 @@ pub fn stream_lines(
             }
             _ => {}
         }
-        return Ok(Some(Response { status, body }));
+        return Ok(Some(Response {
+            status,
+            body,
+            content_type,
+        }));
     }
     if !chunked {
         return Err(bad("event stream is not chunked"));

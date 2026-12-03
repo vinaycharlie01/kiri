@@ -17,12 +17,14 @@ pub mod engine;
 pub mod event;
 pub mod hostport;
 pub mod image;
+pub mod logs;
 pub mod network;
 pub mod overview;
 pub mod ports;
 pub mod quick_action;
 pub mod search;
 pub mod settings;
+pub mod update;
 pub mod volume;
 
 pub use container::{
@@ -33,6 +35,7 @@ pub use engine::{EngineEvent, EngineInfo};
 pub use event::{DomainEvent, ResourceKind};
 pub use hostport::{PortAvailability, PortConflict, PortOwner};
 pub use image::{ContainerImage, ImageRef, InvalidImageRef};
+pub use logs::{LogLine, LogQuery, LogStream, filter_lines};
 pub use network::{
     BUILTIN_NETWORKS, InvalidNetworkName, IpamSubnet, Network, NetworkCreateRequest, NetworkDriver,
     NetworkId, NetworkMember,
@@ -48,6 +51,7 @@ pub use ports::{
 pub use quick_action::QuickAction;
 pub use search::{SearchCategory, SearchItem};
 pub use settings::UserSettings;
+pub use update::{ContainerUpdate, ResourceLimits, RestartPolicy};
 pub use volume::{
     InvalidVolumeName, Volume, VolumeCreateRequest, VolumeName, VolumePruneReport, VolumeUser,
 };

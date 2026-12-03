@@ -64,7 +64,7 @@ Kai Desktop adopts the **Rune UI Framework** (`/Users/vinaykumarva/aisi/kiri/run
 | **04** | [Image Management & Registry Integration](phase-04-image-management/README.md) | Infrastructure | `[COMPLETED]` | `rune-image` content-addressed caching, layer breakdown |
 | **05** | [Storage (Volumes) & Network Management](phase-05-volumes-networks/README.md) | Infrastructure | `[COMPLETED]` | `rune-kit` SplitPanel, visual IP/volume graph |
 | **06** | [Virtual Machines & Virtualization](phase-06-virtual-machines/README.md) | Infrastructure | `[PLANNED]` | MicroVM lifecycle, CPU/RAM sliders using `rune-motion` |
-| **07** | [Developer Tools: Embedded Terminal & Logs](phase-07-terminal-logs/README.md) | Dev Tools | `[PLANNED]` | `rune-text` GPU terminal buffer, virtualized log viewer |
+| **07** | [Developer Tools: Embedded Terminal & Logs](phase-07-terminal-logs/README.md) | Dev Tools | `[IN PROGRESS]` (logs done) | `rune-text` GPU terminal buffer, virtualized log viewer |
 | **08** | [AI Workspace: Models, Providers & Agents](phase-08-ai-models-agents/README.md) | AI Workspace | `[PLANNED]` | Streaming token reveals with `step_growth`, `rune-kit/markdown` |
 | **09** | [Model Context Protocol (MCP) Server Hub](phase-09-mcp-server-management/README.md) | AI Workspace | `[PLANNED]` | Real-time MCP tool inspector, stdio/SSE socket connections |
 | **10** | [Visual Workflow & Orchestration Engine](phase-10-workflow-engine/README.md) | AI Workspace | `[PLANNED]` | Native visual pipeline graphs via `rune-mermaid` |

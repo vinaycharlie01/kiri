@@ -12,27 +12,28 @@ use crate::app::Kai;
 pub enum Tab {
     #[default]
     Overview,
-    Environment,
-    Ports,
-    Mounts,
+    Logs,
+    Edit,
+    /// Environment, ports and mounts: what was fixed at creation.
+    Config,
     Raw,
 }
 
 impl Tab {
     pub const ALL: [Tab; 5] = [
         Self::Overview,
-        Self::Environment,
-        Self::Ports,
-        Self::Mounts,
+        Self::Logs,
+        Self::Edit,
+        Self::Config,
         Self::Raw,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Overview => "Overview",
-            Self::Environment => "Env",
-            Self::Ports => "Ports",
-            Self::Mounts => "Mounts",
+            Self::Overview => "Info",
+            Self::Logs => "Logs",
+            Self::Edit => "Edit",
+            Self::Config => "Config",
             Self::Raw => "JSON",
         }
     }
@@ -74,7 +75,7 @@ pub fn view(s: &Kai, k: &Kit) -> El {
         Inspector::Loading { .. } => col()
             .padding(16.0)
             .child(text("Loading…").font(k.ty.small).color(k.c.text_muted)),
-        Inspector::Open { details, tab } => open(details, *tab, k),
+        Inspector::Open { details, tab } => open(s, details, *tab, k),
     };
     col()
         .key("inspector")
@@ -84,10 +85,11 @@ pub fn view(s: &Kai, k: &Kit) -> El {
         .child(body)
 }
 
-fn open(d: &ContainerDetails, tab: Tab, k: &Kit) -> El {
+fn open(s: &Kai, d: &ContainerDetails, tab: Tab, k: &Kit) -> El {
     let selected = Tab::ALL.iter().position(|t| *t == tab);
     let labels: Vec<&str> = Tab::ALL.iter().map(|t| t.label()).collect();
     let tabs = SegmentedControl::new(&labels, selected)
+        .width(None)
         .as_tabs()
         .on_pick(|s: &mut Kai, i: usize, _: &mut rune::Tx| s.inspect_tab(Tab::ALL[i]))
         .build(k)
@@ -124,36 +126,9 @@ fn open(d: &ContainerDetails, tab: Tab, k: &Kit) -> El {
         );
     let content = match tab {
         Tab::Overview => overview(d, k),
-        Tab::Environment => pairs(
-            d.env_vars.iter().map(|(a, b)| (a.clone(), b.clone())),
-            "No environment variables.",
-            k,
-        ),
-        Tab::Ports => pairs(
-            d.ports.iter().map(|p| {
-                (
-                    p.to_string(),
-                    p.host_ip.clone().unwrap_or_else(|| "all interfaces".into()),
-                )
-            }),
-            "No ports exposed.",
-            k,
-        ),
-        Tab::Mounts => pairs(
-            d.mounts.iter().map(|m| {
-                (
-                    m.destination.clone(),
-                    format!(
-                        "{} {} ({})",
-                        m.mount_type,
-                        m.source,
-                        if m.rw { "rw" } else { "ro" }
-                    ),
-                )
-            }),
-            "No mounts.",
-            k,
-        ),
+        Tab::Logs => return with_head(head, tabs, crate::logs::viewer(s, k)),
+        Tab::Edit => crate::edit::tab(s, k),
+        Tab::Config => config(d, k),
         Tab::Raw => text(d.raw_json.clone())
             .key("inspector-json")
             .font(k.ty.mono)
@@ -178,6 +153,78 @@ fn open(d: &ContainerDetails, tab: Tab, k: &Kit) -> El {
                 .scroll(ScrollSpec::default())
                 .child(content),
         )
+}
+
+/// The Logs tab: the viewer fills the pane below the head and tabs, and
+/// scrolls itself.
+fn with_head(head: El, tabs: El, viewer: El) -> El {
+    col()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(
+            col()
+                .w_full()
+                .padding(16.0)
+                .pb(8.0)
+                .gap(12.0)
+                .child(head)
+                .child(tabs),
+        )
+        .child(col().w_full().grow(1.0).min_h(0.0).child(viewer))
+}
+
+/// Environment, ports and mounts, under headings.
+fn config(d: &ContainerDetails, k: &Kit) -> El {
+    let section = |title: &str, body: El| {
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(crate::shell::heading(title, k))
+            .child(body)
+    };
+    col()
+        .w_full()
+        .gap(18.0)
+        .child(section(
+            "Environment",
+            pairs(
+                d.env_vars.iter().map(|(a, b)| (a.clone(), b.clone())),
+                "No environment variables.",
+                k,
+            ),
+        ))
+        .child(section(
+            "Ports",
+            pairs(
+                d.ports.iter().map(|p| {
+                    (
+                        p.to_string(),
+                        p.host_ip.clone().unwrap_or_else(|| "all interfaces".into()),
+                    )
+                }),
+                "No ports exposed.",
+                k,
+            ),
+        ))
+        .child(section(
+            "Mounts",
+            pairs(
+                d.mounts.iter().map(|m| {
+                    (
+                        m.destination.clone(),
+                        format!(
+                            "{} {} ({})",
+                            m.mount_type,
+                            m.source,
+                            if m.rw { "rw" } else { "ro" }
+                        ),
+                    )
+                }),
+                "No mounts.",
+                k,
+            ),
+        ))
 }
 
 fn overview(d: &ContainerDetails, k: &Kit) -> El {

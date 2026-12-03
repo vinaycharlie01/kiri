@@ -14,13 +14,14 @@ const THEMES: [(ThemePreference, &str); 3] = [
     (ThemePreference::Light, "Light"),
 ];
 
-pub const SHORTCUTS: [(&str, &str); 11] = [
+pub const SHORTCUTS: [(&str, &str); 12] = [
     ("⌘K", "Command palette"),
     ("⌘1", "Overview"),
     ("⌘2", "Containers"),
     ("⌘4", "Images"),
     ("⌘5", "Volumes"),
     ("⌘6", "Networks"),
+    ("⌘7", "Logs"),
     ("⌘3 or ⌘,", "Settings"),
     ("⌘N", "New container"),
     ("⌘R", "Refresh"),

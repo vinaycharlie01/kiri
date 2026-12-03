@@ -160,6 +160,24 @@ pub fn build(s: &Kai, k: &Kit, layer: &mut Vec<El>) {
                 body.child(actions("Create")),
             )
         }
+        InfraDialog::Tag { image, error: e } => {
+            let mut body = col().w_full().padding(20.0).gap(12.0).child(input(
+                "tag-name",
+                "New name",
+                "my-app:1.0",
+                &s.forms.tag,
+                |s| &mut s.forms.tag,
+            ));
+            if let Some(e) = error(e) {
+                body = body.child(e);
+            }
+            (
+                "tag",
+                format!("Name {image}"),
+                "Another name for the same image. A name already on another image is refused.",
+                body.child(actions("Add name")),
+            )
+        }
         InfraDialog::Connect { network, error: e } => {
             let Some(net) = s.networks.iter().find(|n| &n.id == network) else {
                 return;

@@ -88,6 +88,81 @@ pub fn view(s: &Kai, k: &Kit) -> El {
         .min_h(0.0)
         .child(header)
         .child(body)
+        .child(details(s, k))
+}
+
+/// The selected volume, in full, and why it has no edit: the engine fixes a
+/// volume's name, driver and options when it is created.
+fn details(s: &Kai, k: &Kit) -> El {
+    let picked = s
+        .volumes_table
+        .selected()
+        .next()
+        .and_then(|name| s.volumes.volumes.iter().find(|v| v.name.as_str() == name));
+    let Some(v) = picked else {
+        return col()
+            .key("volume-details-hint")
+            .w_full()
+            .px(20.0)
+            .py(10.0)
+            .child(
+                text("Select a volume to see where it lives and who uses it.")
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            );
+    };
+    let users = if v.users.is_empty() {
+        "Nothing".to_owned()
+    } else {
+        v.users
+            .iter()
+            .map(|u| {
+                if u.running {
+                    u.name.clone()
+                } else {
+                    format!("{} (stopped)", u.name)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let facts = [
+        ("Name", v.name.to_string()),
+        ("Driver", v.driver.clone()),
+        ("Size", v.formatted_size()),
+        ("Mounted at", v.mountpoint.clone()),
+        ("Created", v.created_at.clone()),
+        ("Used by", users),
+    ];
+    let mut card = col()
+        .key("volume-details")
+        .w_full()
+        .padding(16.0)
+        .gap(6.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak);
+    for (name, value) in facts {
+        card = card.child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(text(name).font(k.ty.small).color(k.c.text_muted).w(110.0))
+                .child(
+                    text(value)
+                        .font(k.ty.small)
+                        .color(k.c.text_base)
+                        .wrap()
+                        .grow(1.0),
+                ),
+        );
+    }
+    card.child(
+        text("A volume cannot be renamed or changed once created: the engine fixes its name, driver and options. To change them, create a new volume and copy the data across.")
+            .key("volume-fixed")
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+            .wrap()
+            .w_full(),
+    )
 }
 
 fn table(s: &Kai, k: &Kit) -> El {

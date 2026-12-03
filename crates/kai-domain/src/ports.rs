@@ -24,7 +24,9 @@ use crate::engine::{EngineEvent, EngineInfo};
 use crate::event::DomainEvent;
 use crate::hostport::PortAvailability;
 use crate::image::{ContainerImage, ImageRef};
+use crate::logs::{LogLine, LogQuery};
 use crate::network::{Network, NetworkCreateRequest, NetworkId};
+use crate::update::ContainerUpdate;
 use crate::volume::{Volume, VolumeCreateRequest, VolumeName, VolumePruneReport};
 
 /// Why a runtime port call failed, normalised across engines.
@@ -83,6 +85,18 @@ pub trait ContainerRuntime: Send + Sync {
     /// Removes a container image by ID or `repository:tag`. Never forces:
     /// the application only asks when no container uses it.
     fn remove_image(&self, image: &ImageRef) -> Result<(), RuntimeError>;
+
+    /// The latest lines a container wrote (both streams, in order).
+    fn logs(&self, id: &ContainerId, query: LogQuery) -> Result<Vec<LogLine>, RuntimeError>;
+
+    /// Renames a container; `name` is already checked.
+    fn rename(&self, id: &ContainerId, name: &str) -> Result<(), RuntimeError>;
+
+    /// Changes the restart policy and limits of a container, live.
+    fn update(&self, id: &ContainerId, update: &ContainerUpdate) -> Result<(), RuntimeError>;
+
+    /// Gives an image another name: `repository:tag` pointing at `image`.
+    fn tag_image(&self, image: &ImageRef, repository: &str, tag: &str) -> Result<(), RuntimeError>;
 }
 
 /// Named volumes.

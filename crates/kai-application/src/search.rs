@@ -30,7 +30,8 @@ impl SearchService {
             SearchItem::new("nav:terminal", "Terminal", SearchCategory::Navigation)
                 .subtitle("Embedded GPU terminal emulator and container exec (Phase 7)"),
             SearchItem::new("nav:logs", "Logs", SearchCategory::Navigation)
-                .subtitle("Multi-stream log explorer and search (Phase 7)"),
+                .subtitle("Container logs: filter, follow, stdout and stderr")
+                .shortcut("⌘7"),
             SearchItem::new("nav:agents", "Agents", SearchCategory::Navigation)
                 .subtitle("AI agent instructions, memory and permissions (Phase 8)"),
             SearchItem::new("nav:models", "Models", SearchCategory::Navigation)

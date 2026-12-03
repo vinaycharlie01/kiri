@@ -39,6 +39,11 @@ pub enum InfraDialog {
         network: NetworkId,
         error: Option<String>,
     },
+    /// "Add a name" (a tag) for this image.
+    Tag {
+        image: ImageRef,
+        error: Option<String>,
+    },
 }
 
 /// The fields of the volume and network dialogs.
@@ -49,12 +54,15 @@ pub struct InfraForms {
     pub subnet: TextEdit,
     pub gateway: TextEdit,
     pub internal: bool,
+    /// The Tag dialog's new name.
+    pub tag: TextEdit,
 }
 
 impl Default for InfraForms {
     fn default() -> Self {
         Self {
             volume_name: TextEdit::new(""),
+            tag: TextEdit::new(""),
             network_name: TextEdit::new(""),
             subnet: TextEdit::new(""),
             gateway: TextEdit::new(""),
@@ -203,6 +211,7 @@ impl Kai {
         match dialog {
             InfraDialog::Volume { .. } => self.forms.volume_name = crate::palette::focused(""),
             InfraDialog::Network { .. } => self.forms.network_name = crate::palette::focused(""),
+            InfraDialog::Tag { .. } => self.forms.tag = crate::palette::focused(""),
             _ => {}
         }
         self.dialog = dialog;
@@ -240,6 +249,21 @@ impl Kai {
                     })
                 }
             },
+            InfraDialog::Tag { image, .. } => {
+                let (image, target) = (image.clone(), self.forms.tag.text.trim().to_owned());
+                if target.is_empty() {
+                    self.dialog = InfraDialog::Tag {
+                        image,
+                        error: Some("Give the new name, such as my-app:1.0".into()),
+                    };
+                } else {
+                    self.dialog_job(move || {
+                        s.containers
+                            .tag_image(&image, &target)
+                            .map(|r| format!("Tagged {r}"))
+                    });
+                }
+            }
             InfraDialog::Connect { .. } | InfraDialog::Closed => {}
         }
     }
@@ -304,7 +328,8 @@ impl Kai {
                     Err(e) => match &mut k.dialog {
                         InfraDialog::Volume { error }
                         | InfraDialog::Network { error }
-                        | InfraDialog::Connect { error, .. } => *error = Some(e),
+                        | InfraDialog::Connect { error, .. }
+                        | InfraDialog::Tag { error, .. } => *error = Some(e),
                         InfraDialog::Closed => k.fail(e),
                     },
                 }

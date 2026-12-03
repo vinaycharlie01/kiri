@@ -52,6 +52,10 @@ struct RuntimeState {
     created: Vec<ContainerCreateRequest>,
     /// `None` until set or changed: the two default images.
     images: Option<Vec<kai_domain::ContainerImage>>,
+    /// Lines each container (by name) wrote.
+    logs: std::collections::HashMap<String, Vec<String>>,
+    /// Restart policy and limits set through `update`, by container ID.
+    updates: std::collections::HashMap<String, kai_domain::ContainerUpdate>,
 }
 
 /// The images a [`FakeRuntime`] has unless told otherwise.
@@ -122,6 +126,14 @@ impl FakeRuntime {
             .unwrap_or_else(default_images)
             .iter()
             .any(|i| i.reference() == reference || i.id == reference)
+    }
+
+    /// What `name` wrote, for `logs`.
+    pub fn set_logs(&self, name: &str, lines: &[&str]) {
+        lock(&self.state).logs.insert(
+            name.to_owned(),
+            lines.iter().map(|l| (*l).to_owned()).collect(),
+        );
     }
 
     pub fn state_of(&self, name: &str) -> Option<ContainerState> {
@@ -239,7 +251,15 @@ impl ContainerRuntime for FakeRuntime {
             }],
             ports: c.ports.clone(),
             ip_address: Some("172.17.0.2".into()),
-            restart_policy: "unless-stopped".into(),
+            restart_policy: s
+                .updates
+                .get(c.id.as_str())
+                .map_or_else(|| "unless-stopped".into(), |u| u.restart.to_string()),
+            limits: s
+                .updates
+                .get(c.id.as_str())
+                .map(|u| u.limits)
+                .unwrap_or_default(),
             exit_diagnostics: if c.state == ContainerState::Exited {
                 Some(ExitDiagnostics {
                     exit_code: 0,
@@ -300,6 +320,100 @@ impl ContainerRuntime for FakeRuntime {
         } else {
             Err(RuntimeError::NotFound(format!("No such image: {image}")))
         }
+    }
+
+    fn logs(
+        &self,
+        id: &ContainerId,
+        query: kai_domain::LogQuery,
+    ) -> Result<Vec<kai_domain::LogLine>, RuntimeError> {
+        let s = lock(&self.state);
+        Self::reachable(&s)?;
+        let c = s
+            .containers
+            .iter()
+            .find(|c| &c.id == id || c.name == id.as_str())
+            .ok_or_else(|| RuntimeError::NotFound(format!("No such container: {id}")))?;
+        let lines = s.logs.get(&c.name).cloned().unwrap_or_default();
+        let skip = lines.len().saturating_sub(query.tail);
+        Ok(lines
+            .into_iter()
+            .skip(skip)
+            .map(|text| kai_domain::LogLine {
+                stream: if text.starts_with("error") {
+                    kai_domain::LogStream::Stderr
+                } else {
+                    kai_domain::LogStream::Stdout
+                },
+                time: None,
+                text,
+            })
+            .collect())
+    }
+
+    fn rename(&self, id: &ContainerId, name: &str) -> Result<(), RuntimeError> {
+        let mut s = lock(&self.state);
+        Self::reachable(&s)?;
+        if let Some(e) = s.fail_next.take() {
+            return Err(e);
+        }
+        if s.containers.iter().any(|c| c.name == name) {
+            return Err(RuntimeError::Conflict(format!(
+                "name {name} is already in use"
+            )));
+        }
+        let c = s
+            .containers
+            .iter_mut()
+            .find(|c| &c.id == id || c.name == id.as_str())
+            .ok_or_else(|| RuntimeError::NotFound(format!("No such container: {id}")))?;
+        let old = std::mem::replace(&mut c.name, name.to_owned());
+        if let Some(lines) = s.logs.remove(&old) {
+            s.logs.insert(name.to_owned(), lines);
+        }
+        Ok(())
+    }
+
+    fn update(
+        &self,
+        id: &ContainerId,
+        update: &kai_domain::ContainerUpdate,
+    ) -> Result<(), RuntimeError> {
+        let mut s = lock(&self.state);
+        Self::reachable(&s)?;
+        if let Some(e) = s.fail_next.take() {
+            return Err(e);
+        }
+        let key = s
+            .containers
+            .iter()
+            .find(|c| &c.id == id || c.name == id.as_str())
+            .map(|c| c.id.as_str().to_owned())
+            .ok_or_else(|| RuntimeError::NotFound(format!("No such container: {id}")))?;
+        s.updates.insert(key, *update);
+        Ok(())
+    }
+
+    fn tag_image(&self, image: &ImageRef, repository: &str, tag: &str) -> Result<(), RuntimeError> {
+        let mut s = lock(&self.state);
+        Self::reachable(&s)?;
+        if let Some(e) = s.fail_next.take() {
+            return Err(e);
+        }
+        let mut images = s.images.take().unwrap_or_else(default_images);
+        let source = images
+            .iter()
+            .find(|i| i.reference() == image.as_str() || i.id == image.as_str())
+            .cloned();
+        let Some(mut copy) = source else {
+            s.images = Some(images);
+            return Err(RuntimeError::NotFound(format!("No such image: {image}")));
+        };
+        copy.repository = repository.to_owned();
+        copy.tag = tag.to_owned();
+        images.push(copy);
+        s.images = Some(images);
+        Ok(())
     }
 }
 

@@ -54,6 +54,7 @@ fn screen(s: &Kai, k: &Kit, layer: &mut Vec<El>) -> El {
         Section::Images => images::view(s, k),
         Section::Volumes => volumes::view(s, k),
         Section::Networks => networks::view(s, k),
+        Section::Logs => crate::logs::screen(s, k),
         Section::Settings => settings::view(s, k),
     }
 }

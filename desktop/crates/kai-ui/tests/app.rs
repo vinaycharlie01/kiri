@@ -722,3 +722,178 @@ fn shift_shortcut_toggles_stopped_containers() {
     settle(&mut rt);
     assert!(!rt.state.show_stopped);
 }
+
+// ── Logs and edits ────────────────────────────────────────────────────
+
+/// Clicks the inspector tab labelled `label` (the sidebar has a Logs too).
+fn click_tab(rt: &mut Runtime<Kai>, label: &str) {
+    let e = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            e.text.as_deref() == Some(label) && e.path.split('/').any(|p| p == "inspector-tabs")
+        })
+        .unwrap_or_else(|| panic!("no tab {label:?}"));
+    let (x, y) = (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+fn select_all_and_type(rt: &mut Runtime<Kai>, field: &str, text: &str) {
+    click(rt, field);
+    let mods = Mods {
+        cmd: true,
+        ctrl: !cfg!(target_os = "macos"),
+        logo: cfg!(target_os = "macos"),
+        ..Mods::default()
+    };
+    rt.key(KeyEvent {
+        key: Key::Command('a'),
+        mods,
+    });
+    rt.key(KeyEvent {
+        key: Key::Text(text.into()),
+        mods: Mods::default(),
+    });
+    settle(rt);
+}
+
+#[test]
+fn the_logs_screen_shows_a_containers_lines_and_filters_them() {
+    let h = harness();
+    h.runtime.set_logs(
+        "web",
+        &[
+            "listening on :80",
+            "GET /health 200",
+            "error: upstream timed out",
+        ],
+    );
+    let mut rt = open(&h);
+    shortcut(&mut rt, '7');
+    assert_eq!(rt.state.section, Section::Logs);
+    click(&mut rt, "logs-pick-0");
+    assert_eq!(rt.state.logs.lines.len(), 3);
+    assert_eq!(text_of(&rt, "logs-count").as_deref(), Some("3 lines"));
+    type_text(&mut rt, "logs-filter", "error");
+    assert_eq!(text_of(&rt, "logs-count").as_deref(), Some("1 of 3 lines"));
+}
+
+#[test]
+fn following_reads_new_lines_while_shown_and_stops_when_hidden() {
+    let h = harness();
+    h.runtime.set_logs("web", &["one"]);
+    let mut rt = open(&h);
+    shortcut(&mut rt, '7');
+    click(&mut rt, "logs-pick-0");
+    click(&mut rt, "logs-follow");
+    h.runtime.set_logs("web", &["one", "two"]);
+    for _ in 0..(3 * 60) {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.logs.lines.len(), 2, "a followed log reads again");
+    shortcut(&mut rt, '1');
+    h.runtime.set_logs("web", &["one", "two", "three"]);
+    for _ in 0..(5 * 60) {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.logs.lines.len(), 2, "a hidden log is not read");
+}
+
+#[test]
+fn the_inspector_has_the_containers_logs() {
+    let h = harness();
+    h.runtime.set_logs("old", &["bye"]);
+    let mut rt = open(&h);
+    shortcut(&mut rt, '2');
+    click_text(&mut rt, "old");
+    click_tab(&mut rt, "Logs");
+    assert_eq!(
+        rt.state.logs.lines.first().map(|l| l.text.as_str()),
+        Some("bye")
+    );
+    assert!(has(&rt, "log-viewer"));
+}
+
+#[test]
+fn a_container_is_renamed_from_the_edit_tab() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '2');
+    click_text(&mut rt, "old");
+    click_tab(&mut rt, "Edit");
+    select_all_and_type(&mut rt, "edit-name", "archive");
+    click(&mut rt, "edit-rename");
+    assert!(
+        h.runtime.state_of("archive").is_some() && h.runtime.state_of("old").is_none(),
+        "{:?}",
+        rt.state.edit.error
+    );
+    assert!(
+        rt.state
+            .notices
+            .iter()
+            .any(|n| n.text == "Renamed to archive")
+    );
+}
+
+#[test]
+fn restart_policy_and_limits_are_applied_from_the_edit_tab() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '2');
+    click_text(&mut rt, "web");
+    click_tab(&mut rt, "Edit");
+    click_text(&mut rt, "Always");
+    type_text(&mut rt, "edit-memory", "512m");
+    type_text(&mut rt, "edit-cpus", "1.5");
+    click(&mut rt, "edit-apply");
+    let id = rt
+        .state
+        .list
+        .containers
+        .iter()
+        .find(|c| c.name == "web")
+        .unwrap()
+        .id
+        .clone();
+    let d = ContainerRuntime::inspect_container(&*h.runtime, &id).unwrap();
+    assert_eq!(d.restart_policy, "always", "{:?}", rt.state.edit.error);
+    assert_eq!(d.limits.memory_bytes, Some(512 << 20));
+    assert_eq!(d.limits.nano_cpus, Some(1_500_000_000));
+}
+
+#[test]
+fn a_bad_limit_stays_on_the_form_with_the_reason() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '2');
+    click_text(&mut rt, "web");
+    click_tab(&mut rt, "Edit");
+    type_text(&mut rt, "edit-memory", "lots");
+    click(&mut rt, "edit-apply");
+    assert!(text_of(&rt, "edit-error").is_some_and(|t| t.contains("memory size")));
+}
+
+#[test]
+fn an_image_gets_another_name_from_its_row() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '4');
+    click(&mut rt, "image-0-tag");
+    type_text(&mut rt, "tag-name", "my-web:1.0");
+    click(&mut rt, "infra-submit");
+    assert!(h.runtime.has_image("my-web:1.0"));
+    assert_eq!(rt.state.dialog, kai_ui::infra::InfraDialog::Closed);
+}
+
+#[test]
+fn a_volumes_details_say_it_cannot_be_changed() {
+    let h = harness();
+    let mut rt = open(&h);
+    shortcut(&mut rt, '5');
+    assert!(has(&rt, "volume-details-hint"));
+    click_text(&mut rt, "old-cache");
+    assert!(has(&rt, "volume-details") && has(&rt, "volume-fixed"));
+}

@@ -5,7 +5,7 @@ use rune::{Chord, Key, KeyEvent, Tx};
 use crate::app::Kai;
 use crate::model::Section;
 
-const SECTIONS: [(&str, Section); 7] = [
+const SECTIONS: [(&str, Section); 8] = [
     ("mod+1", Section::Overview),
     ("mod+2", Section::Containers),
     ("mod+3", Section::Settings),
@@ -13,6 +13,7 @@ const SECTIONS: [(&str, Section); 7] = [
     ("mod+4", Section::Images),
     ("mod+5", Section::Volumes),
     ("mod+6", Section::Networks),
+    ("mod+7", Section::Logs),
 ];
 
 /// `AppSpec::on_key`: keys no focused control took.

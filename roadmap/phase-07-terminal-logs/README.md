@@ -1,7 +1,7 @@
 # Phase 07 — Developer Tools: Embedded Terminal & Log Explorer
 
 **Milestone:** Native GPU Terminal Emulator (PTY), Zero-Copy Stream Demuxing & Fast Logs  
-**Status:** `[PLANNED]`
+**Status:** `[IN PROGRESS]` — logs done, terminal planned
 
 ---
 
@@ -65,18 +65,18 @@ From community developer bug reports and GitHub issues on Docker Desktop and CLI
   - [ ] Implement keyboard keystroke forwarding to PTY writer stdin with native `rune-edit` clipboard hooks.
   - [ ] Implement `SIGWINCH` resize event handling on window dimension changes.
   - [ ] Add "Terminal" quick action button on running container rows in Containers and Overview views.
-- [ ] **3.3 Log Explorer & Streamer (`kai-domain::logs`, `kai-ui::logs`)**
-  - [ ] Define `LogEntry` and `LogStreamPort`.
-  - [ ] Implement robust 8-byte multiplex header demuxing without dropping chunk-split UTF-8 sequences.
-  - [ ] Build virtualized `LogsView` using `rune-kit`'s `virtual_rows` supporting 100,000+ lines at 120 FPS.
-  - [ ] Implement instant search and regex filtering with `rune::Latest`.
-  - [ ] Implement auto-scroll lock toggle using `ScrollSpec::stick_bottom()`.
-  - [ ] Implement "Export Logs to File" button.
+- [x] **3.3 Log Explorer & Streamer (`kai-domain::logs`, `kai-ui::logs`)**
+  - [x] `LogLine`, `LogStream`, `LogQuery` (tail bounded to 5,000) and `ContainerRuntime::logs`; `ContainerService::logs`.
+  - [x] Docker's 8-byte multiplex framing read in `kai-adapter-kiri::logs`, raw TTY streams by content type; a cut frame is read as far as it goes. Lines are decoded per frame (lossy UTF-8), not across frames.
+  - [x] Logs screen (⌘7) and a Logs tab in the container inspector, on `virtual_rows` (only visible rows are built).
+  - [x] Filter as you type (case-insensitive substring; in memory, so no `rune::Latest`). Regex filtering is not built.
+  - [x] Follow: re-reads every 2 s through the same `rune::machine` as the refresh, only while the lines are on screen; the view sticks to the bottom (`ScrollSpec { stick_bottom: true }`). Stderr lines in the danger colour; optional timestamps.
+  - [ ] "Export Logs to File".
 - [ ] **3.4 UI Navigation Promotion**
-  - [ ] Promote `Terminal` (`⌘5`) and `Logs` (`⌘6`) sidebar items in `model.rs` from `Planned` to `Live`.
+  - [x] `Logs` is Live (`⌘7`; ⌘5 and ⌘6 are Volumes and Networks). `Terminal` stays Planned.
 - [ ] **3.5 Testkit & Mock Verification**
   - [ ] Build `FakePtyProvider` generating scripted shell output in `kai-testkit`.
-  - [ ] Headless test verifying ANSI color parsing and log search filtering.
+  - [x] Headless tests: the Logs screen, filtering, following while shown and not while hidden, the inspector's Logs tab. ANSI colours are not parsed yet.
 
 ---
 

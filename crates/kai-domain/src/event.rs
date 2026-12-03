@@ -45,6 +45,7 @@ pub enum DomainEvent {
 /// The non-container resources the platform manages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ResourceKind {
+    Container,
     Image,
     Volume,
     Network,
@@ -53,6 +54,7 @@ pub enum ResourceKind {
 impl ResourceKind {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Container => "Container",
             Self::Image => "Image",
             Self::Volume => "Volume",
             Self::Network => "Network",

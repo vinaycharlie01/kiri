@@ -200,6 +200,24 @@ pub fn network_create_body(req: &NetworkCreateRequest) -> Value {
     body
 }
 
+/// `POST /containers/{id}/update`'s body: the restart policy always, each
+/// limit when set (the engine leaves a limit not given as it is).
+pub fn update_body(u: &kai_domain::ContainerUpdate) -> Value {
+    let retries = match u.restart {
+        kai_domain::RestartPolicy::OnFailure { max_retries } => max_retries,
+        _ => 0,
+    };
+    let mut body =
+        json!({"RestartPolicy": {"Name": u.restart.name(), "MaximumRetryCount": retries}});
+    if let Some(m) = u.limits.memory_bytes {
+        body["Memory"] = m.into();
+    }
+    if let Some(n) = u.limits.nano_cpus {
+        body["NanoCpus"] = n.into();
+    }
+    body
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

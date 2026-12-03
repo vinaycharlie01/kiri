@@ -333,6 +333,8 @@ pub struct ContainerDetails {
     pub ports: Vec<PortMapping>,
     pub ip_address: Option<String>,
     pub restart_policy: String,
+    /// Memory and CPU limits, as set now.
+    pub limits: crate::update::ResourceLimits,
     pub exit_diagnostics: Option<ExitDiagnostics>,
     pub created_at: String,
     pub raw_json: String,

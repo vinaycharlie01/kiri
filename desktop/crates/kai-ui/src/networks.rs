@@ -186,6 +186,20 @@ fn card(s: &Kai, i: usize, n: &Network, k: &Kit, style: &MarkdownStyle) -> El {
         }
         members = members.child(chip);
     }
+    // What a network lets change: who is on it. Its name, subnet and
+    // gateway are the engine's to keep.
+    card = card.child(
+        text(if n.is_builtin() {
+            "Built into the engine: it cannot be changed or removed."
+        } else {
+            "Containers can join and leave at any time. The name, subnet and gateway are fixed when the network is created."
+        })
+        .key(format!("network-{i}-fixed"))
+        .font(k.ty.small)
+        .color(k.c.text_faint)
+        .wrap()
+        .w_full(),
+    );
     if n.members.is_empty() {
         card.child(
             text("No containers on this network.")
