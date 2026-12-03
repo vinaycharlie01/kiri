@@ -17,6 +17,15 @@ pub enum AppError {
     NotAllowed(ActionNotAllowed),
     /// The engine failed or refused.
     Runtime(RuntimeError),
+    /// A destructive change to an image, volume or network was asked for
+    /// without explicit confirmation. `what` reads "remove volume pg-data".
+    ConfirmRequired { what: String },
+    /// The image, volume or network is in use: `by` names the users.
+    InUse { what: String, by: Vec<String> },
+    /// The input breaks a rule (an invalid name, a gateway outside its subnet).
+    Invalid(String),
+    /// The image, volume or network does not exist (any more).
+    Missing(String),
 }
 
 impl fmt::Display for AppError {
@@ -28,6 +37,10 @@ impl fmt::Display for AppError {
             Self::NotFound(id) => write!(f, "no container {id}"),
             Self::NotAllowed(e) => e.fmt(f),
             Self::Runtime(e) => e.fmt(f),
+            Self::ConfirmRequired { what } => write!(f, "{what} needs confirmation"),
+            Self::InUse { what, by } => write!(f, "{what} is in use by {}", by.join(", ")),
+            Self::Invalid(why) => f.write_str(why),
+            Self::Missing(what) => write!(f, "no {what}"),
         }
     }
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use kai_domain::{
     Clock, Container, ContainerAction, ContainerCreateRequest, ContainerDetails, ContainerId,
     ContainerImage, ContainerRuntime, ContainerState, DomainEvent, EngineEvent, EngineEventSource,
-    EngineInfo, EventPublisher, RuntimeError,
+    EngineInfo, EventPublisher, ImageRef, ResourceKind, RuntimeError,
 };
 
 use crate::AppError;
@@ -58,12 +58,21 @@ pub enum WatchNotice {
     OtherChanged { kind: String },
 }
 
+/// Input of the RemoveImage use case.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoveImageRequest {
+    /// An image ID or `repository:tag`.
+    pub image: ImageRef,
+    /// The person explicitly confirmed: removing an image is destructive.
+    pub confirmed: bool,
+}
+
 /// The container use cases, over injected ports.
 pub struct ContainerService {
-    runtime: Arc<dyn ContainerRuntime>,
+    pub(crate) runtime: Arc<dyn ContainerRuntime>,
     events: Arc<dyn EngineEventSource>,
-    publisher: Arc<dyn EventPublisher>,
-    clock: Arc<dyn Clock>,
+    pub(crate) publisher: Arc<dyn EventPublisher>,
+    pub(crate) clock: Arc<dyn Clock>,
 }
 
 impl std::fmt::Debug for ContainerService {
@@ -191,7 +200,9 @@ impl ContainerService {
 
     /// Creates a new container and returns its allocated ID.
     pub fn create_container(&self, req: &ContainerCreateRequest) -> Result<ContainerId, AppError> {
-        self.runtime.create_container(req).map_err(AppError::Runtime)
+        self.runtime
+            .create_container(req)
+            .map_err(AppError::Runtime)
     }
 
     /// Lists cached container images from local engine storage.
@@ -199,9 +210,59 @@ impl ContainerService {
         self.runtime.list_images().map_err(AppError::Runtime)
     }
 
-    /// Removes a container image.
-    pub fn remove_image(&self, id: &str) -> Result<(), AppError> {
-        self.runtime.remove_image(id).map_err(AppError::Runtime)
+    /// RemoveImage. Rules, in order: it needs confirmation; the image must
+    /// exist now; no container (running or stopped) may use it, since the
+    /// container could not start again. Never forces. The outcome is
+    /// published either way.
+    pub fn remove_image(&self, req: RemoveImageRequest) -> Result<(), AppError> {
+        let name = req.image.to_string();
+        if !req.confirmed {
+            return Err(AppError::ConfirmRequired {
+                what: format!("remove image {name}"),
+            });
+        }
+        let images = self.runtime.list_images()?;
+        let target = images
+            .iter()
+            .find(|i| i.id == name || i.reference() == name || i.is_used_by(&name))
+            .ok_or_else(|| AppError::Missing(format!("image {name}")))?;
+        let users: Vec<String> = self
+            .runtime
+            .list_containers(true)?
+            .into_iter()
+            .filter(|c| target.is_used_by(&c.image))
+            .map(|c| c.name)
+            .collect();
+        if !users.is_empty() {
+            return Err(AppError::InUse {
+                what: format!("image {name}"),
+                by: users,
+            });
+        }
+        match self.runtime.remove_image(&req.image) {
+            Ok(()) => {
+                self.publisher.publish(DomainEvent::ResourceChanged {
+                    kind: ResourceKind::Image,
+                    name,
+                    change: "removed".into(),
+                    at: self.clock.now(),
+                });
+                Ok(())
+            }
+            Err(e) => {
+                self.publisher.publish(DomainEvent::ResourceChangeFailed {
+                    kind: ResourceKind::Image,
+                    name: name.clone(),
+                    change: "remove".into(),
+                    reason: e.to_string(),
+                    at: self.clock.now(),
+                });
+                Err(match e {
+                    RuntimeError::NotFound(_) => AppError::Missing(format!("image {name}")),
+                    e => AppError::Runtime(e),
+                })
+            }
+        }
     }
 }
 
@@ -445,6 +506,60 @@ mod tests {
                     kind: "image".into()
                 }
             ]
+        );
+    }
+
+    fn rm_image(f: &Fixture, image: &str, confirmed: bool) -> Result<(), AppError> {
+        f.service.remove_image(RemoveImageRequest {
+            image: ImageRef::new(image).unwrap(),
+            confirmed,
+        })
+    }
+
+    #[test]
+    fn removing_an_image_needs_confirmation_first() {
+        let f = fixture(vec![]);
+        assert_eq!(
+            rm_image(&f, "redis:alpine", false),
+            Err(AppError::ConfirmRequired {
+                what: "remove image redis:alpine".into()
+            })
+        );
+        assert!(f.runtime.has_image("redis:alpine"));
+    }
+
+    #[test]
+    fn an_image_any_container_uses_is_kept() {
+        let mut web = container("web", ContainerState::Exited);
+        web.image = "nginx".into();
+        let f = fixture(vec![web]);
+        assert_eq!(
+            rm_image(&f, "nginx:latest", true),
+            Err(AppError::InUse {
+                what: "image nginx:latest".into(),
+                by: vec!["web".into()]
+            })
+        );
+        assert!(f.runtime.has_image("nginx:latest"));
+    }
+
+    #[test]
+    fn an_unused_image_is_removed_and_published() {
+        let f = fixture(vec![]);
+        rm_image(&f, "redis:alpine", true).unwrap();
+        assert!(!f.runtime.has_image("redis:alpine"));
+        assert_eq!(
+            f.published.events()[0].summary(),
+            "Image redis:alpine: removed"
+        );
+    }
+
+    #[test]
+    fn removing_an_image_that_is_not_there_says_so() {
+        let f = fixture(vec![]);
+        assert_eq!(
+            rm_image(&f, "ghost:1", true),
+            Err(AppError::Missing("image ghost:1".into()))
         );
     }
 }

@@ -1,7 +1,7 @@
 # Phase 05 — Storage (Volumes) & Network Management
 
 **Milestone:** High-Performance VirtioFS Storage, Permission Translation & VPN-Resilient Networking  
-**Status:** `[PLANNED]`
+**Status:** `[COMPLETED]`
 
 ---
 
@@ -64,30 +64,47 @@ From real-world developer surveys and top issues on [docker/for-mac](https://git
 
 ## 3. Granular Tasks & Subtasks Checklist
 
-- [ ] **3.1 Storage Volumes (`kai-domain::volume`, `kai-application::volumes`)**
-  - [ ] Define `Volume`, `VolumeName`, and `VolumePruneReport`.
-  - [ ] Implement `VolumePort` in `kai-domain::ports`.
-  - [ ] Implement `VolumeService` in `kai-application` with protection against deleting volumes attached to running containers.
-  - [ ] Wire `/volumes` endpoints in `kai-adapter-kiri`.
-  - [ ] Build `VolumesView` in `kai-ui` using `rune-kit` with disk usage breakdown.
-  - [ ] Build `CreateVolumeModal` with `rune-edit` name and driver selector.
-  - [ ] Build "Prune Unused Volumes" action with estimated disk space savings.
-- [ ] **3.2 Software-Defined Networks (`kai-domain::network`, `kai-application::networks`)**
-  - [ ] Define `Network`, `NetworkId`, `NetworkDriver`, `IpamSubnet`.
-  - [ ] Implement `NetworkPort` in `kai-domain::ports`.
-  - [ ] Implement `NetworkService` in `kai-application`.
-  - [ ] Wire `/networks` endpoints in `kai-adapter-kiri`.
-  - [ ] Build `NetworksView` in `kai-ui` displaying visual topology with `rune-mermaid`.
-  - [ ] Build `CreateNetworkModal` with Bridge, Host, and custom subnet inputs.
-  - [ ] Build `ConnectContainerModal` enabling attaching running containers without restarts.
-- [ ] **3.3 Port Conflict Detection & Resolution**
-  - [ ] Implement pre-flight port scanner verifying `0.0.0.0:<port>` is unallocated before starting a container.
-  - [ ] Build `PortConflictModal` displaying the owning PID and a "Remap Port" button.
-- [ ] **3.4 UI Navigation Promotion**
-  - [ ] Promote `Volumes` (`⌘3`) and `Networks` (`⌘4`) sidebar items in `model.rs` from `Planned` to `Live`.
-- [ ] **3.5 Testkit & Automated Verification**
-  - [ ] Add `FakeVolumePort` and `FakeNetworkPort` in `kai-testkit`.
-  - [ ] Unit tests for volume pruning and port collision detection.
+- [x] **3.1 Storage Volumes (`kai-domain::volume`, `kai-application::volumes`)**
+  - [x] Define `Volume`, `VolumeName` (Docker's naming rule), `VolumeUser`, `VolumeCreateRequest` and `VolumePruneReport`.
+  - [x] Implement `VolumePort` in `kai-domain::ports` (`list_volumes`, `create_volume`, `remove_volume`, `prune_volumes`).
+  - [x] Implement `VolumeService`: removal needs confirmation and is refused while any container (running or stopped) mounts the volume; a taken name is refused instead of silently reused; prune shows what it would remove and how much it frees first.
+  - [x] Wire `/volumes`, `/volumes/create`, `DELETE /volumes/{name}` and `/volumes/prune` in `kai-adapter-kiri`; sizes come from `/system/df`, users from the container list's mounts.
+  - [x] Build the Volumes view with size, driver, users and an "Unused" badge; total size in the header.
+  - [x] Build the Create Volume dialog (name optional: empty lets the engine pick one). Driver is `local` only; Kiri has no other.
+  - [x] "Prune unused volumes" shows the count and the space it frees, then asks for confirmation in place.
+- [x] **3.2 Software-Defined Networks (`kai-domain::network`, `kai-application::networks`)**
+  - [x] Define `Network`, `NetworkId`, `NetworkDriver`, `IpamSubnet` (CIDR parsing, host bits refused, `contains`, `overlaps`), `NetworkMember` and `NetworkCreateRequest::validate`.
+  - [x] Implement `NetworkPort` in `kai-domain::ports`.
+  - [x] Implement `NetworkService`: built-in networks (`bridge`, `host`, `none`) cannot be created or removed; overlapping subnets and taken names are refused; a network with containers is not removed; nothing joins `host` or `none`.
+  - [x] Wire `/networks`, `/networks/{id}`, `/networks/create`, `DELETE /networks/{id}`, `/connect` and `/disconnect` in `kai-adapter-kiri`.
+  - [x] Build the Networks view as a native GPUI topology card per network: bridge node with subnet and gateway, a rail, one chip per container with its IP and a disconnect control.
+  - [x] Build the Create Network dialog: name, optional subnet and gateway (checked before sending), "Internal" toggle. Bridge only: Kiri supports no other driver.
+  - [x] Build the Connect Container dialog: lists containers not on the network yet; connecting needs no restart.
+- [x] **3.3 Port Conflict Detection & Resolution**
+  - [x] `PortProbe` port and new `kai-adapter-host` crate: a port is free when `0.0.0.0:<port>` can be bound; the owner comes from `/proc` on Linux and `lsof` on macOS.
+  - [x] `PortCheckService` runs before every container create that publishes ports, and suggests the next free port (never one the same request already asks for).
+  - [x] Port Conflict dialog: shows each taken port with its process and PID, "Use free ports" remaps and creates, "Back" returns to the create dialog.
+- [x] **3.4 UI Navigation Promotion**
+  - [x] `Volumes` (`⌘5`) and `Networks` (`⌘6`) are `Live` in `model.rs`, in the command palette, and as shortcuts.
+- [x] **3.5 Testkit & Automated Verification**
+  - [x] `FakeVolumes`, `FakeNetworks` and `FakePortProbe` in `kai-testkit`, with `volume(..)` and `network(..)` builders.
+  - [x] Unit tests for volume protection and pruning, network validation, subnet overlap, and port collision and remapping.
+  - [x] Kiri adapter tests against a scripted socket, and real-engine tests (`KAI_TEST_KIRI_SOCKET`) for volume and network create/list/remove and prune (`KAI_TEST_KIRI_PRUNE=1`).
+  - [x] Headless GPUI tests: typing in each dialog, Enter submits, Escape closes or cancels, the confirm flows, connect and disconnect, and port-conflict remapping.
+
+### Deviations from the plan
+
+| Plan | Built | Why |
+|---|---|---|
+| Topology drawn with `rune-mermaid` | Native GPUI cards | `rune-mermaid` is not a dependency; a fixed bridge → containers layout needs no graph engine. |
+| `⌘3` / `⌘4` | `⌘5` / `⌘6` | `⌘3` and `⌘4` were already taken by Settings and Images. |
+| Bridge, Host and Macvlan drivers | Bridge only | Kiri's engine creates bridge networks only; `host` and `none` are listed as built-ins. |
+| Port scan inside `NetworkService` | `PortCheckService` and a `kai-adapter-host` crate | Probing host sockets is an adapter concern, kept outside the engine adapter so it is testable with a fake. |
+| "Release the socket" one-click action | Remap to a free port | Killing another process's listener is too destructive to offer by default. |
+| VirtioFS I/O optimiser, UID mapping, VPN DNS (section 1) | Not in this phase | They are engine and VM work in Kiri, not desktop work; not scheduled yet. |
+| `created_at: SystemTime` | `String` as the engine reports it | Displayed as-is; nothing sorts by it yet. |
+
+Since this phase, Kiri GET requests carry `X-Kiri-Background: 1`, so the desktop's polling no longer keeps an idle VM awake.
 
 ---
 

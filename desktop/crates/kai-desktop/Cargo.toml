@@ -1,21 +1,23 @@
 [package]
 name = "kai-desktop"
-description = "The Kai desktop application: the composition root that wires adapters into use cases and opens the native window."
+description = "The Kai desktop application: the composition root that wires adapters into use cases and opens the native window (Rune)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
 
 [[bin]]
 name = "kai"
 path = "src/main.rs"
 
 [dependencies]
-gpui.workspace = true
-gpui_platform.workspace = true
 kai-domain.workspace = true
 kai-application.workspace = true
 kai-adapter-kiri.workspace = true
+kai-adapter-host.workspace = true
 kai-ui.workspace = true
 
 [lints]

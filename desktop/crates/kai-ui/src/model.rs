@@ -1,5 +1,5 @@
-//! What the views show, decided without GPUI: navigation and the buttons a
-//! container row offers. Pure, so it is unit-tested directly.
+//! What the views show, decided without a UI framework: navigation and the
+//! buttons a container row offers. Pure, so it is unit-tested directly.
 
 use kai_domain::{Container, ContainerAction};
 
@@ -9,6 +9,9 @@ pub enum Section {
     Overview,
     Containers,
     Images,
+    Volumes,
+    Networks,
+    Logs,
     Settings,
 }
 
@@ -18,6 +21,9 @@ impl Section {
             Self::Overview => "Overview",
             Self::Containers => "Containers",
             Self::Images => "Images",
+            Self::Volumes => "Volumes",
+            Self::Networks => "Networks",
+            Self::Logs => "Logs",
             Self::Settings => "Settings",
         }
     }
@@ -78,14 +84,8 @@ pub const NAV: &[(&str, &[NavItem])] = &[
         &[
             NavItem::Live(Section::Containers),
             NavItem::Live(Section::Images),
-            NavItem::Planned {
-                label: "Volumes",
-                phase: 5,
-            },
-            NavItem::Planned {
-                label: "Networks",
-                phase: 5,
-            },
+            NavItem::Live(Section::Volumes),
+            NavItem::Live(Section::Networks),
             NavItem::Planned {
                 label: "Kubernetes",
                 phase: 12,
@@ -103,10 +103,7 @@ pub const NAV: &[(&str, &[NavItem])] = &[
                 label: "Terminal",
                 phase: 7,
             },
-            NavItem::Planned {
-                label: "Logs",
-                phase: 7,
-            },
+            NavItem::Live(Section::Logs),
             NavItem::Planned {
                 label: "Traces",
                 phase: 11,
@@ -214,6 +211,9 @@ mod tests {
             Section::Overview,
             Section::Containers,
             Section::Images,
+            Section::Volumes,
+            Section::Networks,
+            Section::Logs,
             Section::Settings,
         ] {
             let n = NAV

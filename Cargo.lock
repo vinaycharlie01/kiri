@@ -735,6 +735,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kai-adapter-host"
+version = "0.0.0"
+dependencies = [
+ "kai-domain",
+]
+
+[[package]]
 name = "kai-adapter-kiri"
 version = "0.0.0"
 dependencies = [

@@ -204,3 +204,14 @@ cargo test -p kai-domain --lib container
 cargo test -p kai-application --lib containers
 cargo test --manifest-path desktop/Cargo.toml
 ```
+
+
+---
+
+## Live edits (added after the Rune migration)
+
+What the engine can change on an existing container is editable in the inspector's **Edit** tab: the name (`POST /containers/{id}/rename`), the restart policy and the memory and CPU limits (`POST /containers/{id}/update`), all without a restart. The image, ports, environment and mounts are fixed at creation, and the tab says so. A limit once set cannot be removed (the engine treats 0 as "unchanged"), so Kai refuses that instead of pretending.
+
+Images can get another name from their row (**Tag**; an untagged image gets its first name this way). A name already on another image is refused, because the engine would move it silently.
+
+Volumes and networks have no edit: the engine offers no update for either (volumes: only get and remove; networks: only connect and disconnect, which the Networks screen has). Both screens say so.

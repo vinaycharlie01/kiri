@@ -1,6 +1,6 @@
 # Kai — install on a MacBook
 
-Kai is a native desktop app (written in Rust, on GPUI) for managing and, later,
+Kai is a native desktop app (written in Rust, on the Rune UI framework) for managing and, later,
 running AI agents on containers. **Kai comes with its own container engine**,
 Kiri's: you install one app, and Kai starts the engine itself. There is no
 Docker Desktop, no separate Kiri and no Rust toolchain to install.

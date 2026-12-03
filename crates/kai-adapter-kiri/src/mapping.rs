@@ -130,7 +130,14 @@ pub fn container_details(v: &Value) -> Result<ContainerDetails, RuntimeError> {
     }
 
     let ip_address = v["NetworkSettings"]["IPAddress"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-    let restart_policy = v["HostConfig"]["RestartPolicy"]["Name"].as_str().unwrap_or("no").to_owned();
+    let policy = &v["HostConfig"]["RestartPolicy"];
+    let retries = policy["MaximumRetryCount"].as_u64().unwrap_or(0) as u32;
+    let restart_policy = kai_domain::RestartPolicy::parse(policy["Name"].as_str().unwrap_or(""), retries)
+        .map_or_else(|| policy["Name"].as_str().unwrap_or("no").to_owned(), |p| p.to_string());
+    let limits = kai_domain::ResourceLimits {
+        memory_bytes: v["HostConfig"]["Memory"].as_u64().filter(|m| *m > 0),
+        nano_cpus: v["HostConfig"]["NanoCpus"].as_u64().filter(|n| *n > 0),
+    };
 
     let exit_code = v["State"]["ExitCode"].as_i64().unwrap_or(0);
     let oom_killed = v["State"]["OOMKilled"].as_bool().unwrap_or(false);
@@ -163,6 +170,7 @@ pub fn container_details(v: &Value) -> Result<ContainerDetails, RuntimeError> {
         ports: Vec::new(),
         ip_address,
         restart_policy,
+        limits,
         exit_diagnostics,
         created_at,
         raw_json,

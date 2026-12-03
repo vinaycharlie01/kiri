@@ -333,6 +333,8 @@ pub struct ContainerDetails {
     pub ports: Vec<PortMapping>,
     pub ip_address: Option<String>,
     pub restart_policy: String,
+    /// Memory and CPU limits, as set now.
+    pub limits: crate::update::ResourceLimits,
     pub exit_diagnostics: Option<ExitDiagnostics>,
     pub created_at: String,
     pub raw_json: String,
@@ -408,9 +410,9 @@ mod tests {
         use ContainerAction::*;
         let cases = [
             (ContainerState::Created, vec![Start, Remove]),
-            (ContainerState::Running, vec![Stop, Restart, Pause]),
-            (ContainerState::Paused, vec![Unpause, Stop]),
-            (ContainerState::Restarting, vec![Stop]),
+            (ContainerState::Running, vec![Stop, Restart, Pause, Kill]),
+            (ContainerState::Paused, vec![Unpause, Stop, Kill]),
+            (ContainerState::Restarting, vec![Stop, Kill]),
             (ContainerState::Exited, vec![Start, Restart, Remove]),
             (ContainerState::Dead, vec![Remove]),
             (ContainerState::Removing, vec![]),
@@ -428,12 +430,15 @@ mod tests {
     }
 
     #[test]
-    fn only_remove_is_destructive() {
+    fn only_remove_and_kill_are_destructive() {
         let destructive: Vec<_> = ContainerAction::ALL
             .into_iter()
             .filter(|a| a.is_destructive())
             .collect();
-        assert_eq!(destructive, [ContainerAction::Remove]);
+        assert_eq!(
+            destructive,
+            [ContainerAction::Kill, ContainerAction::Remove]
+        );
     }
 
     #[test]

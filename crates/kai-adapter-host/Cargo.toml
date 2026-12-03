@@ -1,0 +1,13 @@
+[package]
+name = "kai-adapter-host"
+description = "Kai's driven adapter for this machine: the PortProbe port (is a host port free, and which process holds it)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kai-domain = { path = "../kai-domain" }
+
+[lints]
+workspace = true

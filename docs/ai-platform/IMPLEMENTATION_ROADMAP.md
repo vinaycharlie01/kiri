@@ -10,8 +10,8 @@ The authoritative, up-to-date roadmap with full hexagonal architecture specifica
 - **Phase 01**: [`../../roadmap/phase-01-gpui-design-system/`](../../roadmap/phase-01-gpui-design-system/README.md) `[COMPLETED]`
 - **Phase 02**: [`../../roadmap/phase-02-overview-dashboard-navigation/`](../../roadmap/phase-02-overview-dashboard-navigation/README.md) `[COMPLETED]`
 - **Phase 03**: [`../../roadmap/phase-03-container-management/`](../../roadmap/phase-03-container-management/README.md) `[IN PROGRESS]`
-- **Phase 04**: [`../../roadmap/phase-04-image-management/`](../../roadmap/phase-04-image-management/README.md) `[PLANNED]`
-- **Phase 05**: [`../../roadmap/phase-05-volumes-networks/`](../../roadmap/phase-05-volumes-networks/README.md) `[PLANNED]`
+- **Phase 04**: [`../../roadmap/phase-04-image-management/`](../../roadmap/phase-04-image-management/README.md) `[COMPLETED]`
+- **Phase 05**: [`../../roadmap/phase-05-volumes-networks/`](../../roadmap/phase-05-volumes-networks/README.md) `[COMPLETED]`
 - **Phase 06**: [`../../roadmap/phase-06-virtual-machines/`](../../roadmap/phase-06-virtual-machines/README.md) `[PLANNED]`
 - **Phase 07**: [`../../roadmap/phase-07-terminal-logs/`](../../roadmap/phase-07-terminal-logs/README.md) `[PLANNED]`
 - **Phase 08**: [`../../roadmap/phase-08-ai-models-agents/`](../../roadmap/phase-08-ai-models-agents/README.md) `[PLANNED]`
